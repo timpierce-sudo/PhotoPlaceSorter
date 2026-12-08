@@ -24,7 +24,10 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".tif", ".tiff", 
 _GPS_LAT_REF, _GPS_LAT, _GPS_LON_REF, _GPS_LON = 1, 2, 3, 4
 _TAG_DATETIME = 306            # IFD0 DateTime (last modified, fallback)
 _TAG_DATETIME_ORIGINAL = 36867  # Exif DateTimeOriginal
+_TAG_DATETIME_DIGITIZED = 36868  # Exif DateTimeDigitized
 _TAG_MAKE, _TAG_MODEL = 271, 272
+_TAG_ORIENTATION = 274
+_FORMAT_NAMES = {"HEIF": "HEIC", "MPO": "JPEG"}  # Pillow format -> what people call it
 
 
 def _rational_to_float(value) -> float:
@@ -79,15 +82,26 @@ class ExifReader:
     def read(self, path: Path) -> Photo:
         photo = Photo(path=Path(path))
         try:
+            photo.modified_at = datetime.fromtimestamp(photo.path.stat().st_mtime)
+        except OSError:
+            pass
+        try:
             with Image.open(path) as img:
                 exif = img.getexif()
+                fmt = (img.format or "").upper()
+                photo.width, photo.height = img.size
         except Exception as exc:
             photo.error = f"{type(exc).__name__}: {exc}"
             return photo
+        photo.file_type = _FORMAT_NAMES.get(fmt, fmt) or photo.path.suffix.lstrip(".").upper()
         if not exif:
             return photo
+        if exif.get(_TAG_ORIENTATION) in (5, 6, 7, 8):  # stored sideways, shown rotated 90°
+            photo.width, photo.height = photo.height, photo.width
         photo.location = self._location(exif)
         photo.taken_at = self._taken_at(exif)
+        if photo.taken_at:
+            photo.date_source = "exif"
         make = str(exif.get(_TAG_MAKE, "") or "").strip("\x00 ")
         model = str(exif.get(_TAG_MODEL, "") or "").strip("\x00 ")
         photo.camera = model if model.startswith(make) else f"{make} {model}".strip()
@@ -119,9 +133,9 @@ class ExifReader:
             sub = exif.get_ifd(ExifTags.IFD.Exif)
         except Exception:
             sub = {}
-        return _parse_exif_datetime(sub.get(_TAG_DATETIME_ORIGINAL)) or _parse_exif_datetime(
-            exif.get(_TAG_DATETIME)
-        )
+        return (_parse_exif_datetime(sub.get(_TAG_DATETIME_ORIGINAL))
+                or _parse_exif_datetime(sub.get(_TAG_DATETIME_DIGITIZED))
+                or _parse_exif_datetime(exif.get(_TAG_DATETIME)))
 
 
 class PhotoScanner:

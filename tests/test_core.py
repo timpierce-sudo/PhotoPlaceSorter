@@ -1,6 +1,7 @@
 import csv
 import json
 import math
+import os
 import random
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -253,3 +254,95 @@ def test_cli_dry_run(tmp_path, capsys):
     assert main([str(src), str(tmp_path / "out"), "--dry-run"]) == 0
     assert "places" in capsys.readouterr().out
     assert not (tmp_path / "out").exists()
+
+
+# ---------- sort by metadata ----------
+
+from placesorter.sorting import (CameraKey, DateKey, FileTypeKey, KeyGrouper, OrientationKey,
+                                 SizeKey, SortBy)
+
+
+def M(name, taken=None, modified=None, camera="", ftype="JPEG", w=4000, h=3000, error=None):
+    return Photo(path=Path(name), taken_at=taken, modified_at=modified, camera=camera,
+                 file_type=ftype, width=w, height=h, error=error,
+                 date_source="exif" if taken else "")
+
+
+def test_reader_fills_type_size_and_file_date(tmp_path):
+    Image.new("RGB", (40, 10)).save(tmp_path / "plain.png")
+    os.utime(tmp_path / "plain.png", (1_700_000_000, 1_700_000_000))
+    p = ExifReader().read(tmp_path / "plain.png")
+    assert (p.file_type, p.width, p.height) == ("PNG", 40, 10)
+    assert p.modified_at == datetime.fromtimestamp(1_700_000_000)
+    assert p.taken_at is None and p.date_source == ""
+
+
+def test_reader_swaps_size_for_rotated_photo(tmp_path):
+    exif = Image.Exif()
+    exif[274] = 6  # rotate 90° when displayed
+    Image.new("RGB", (40, 10)).save(tmp_path / "r.jpg", exif=exif)
+    p = ExifReader().read(tmp_path / "r.jpg")
+    assert (p.file_type, p.width, p.height) == ("JPEG", 10, 40)
+
+
+def test_date_key_granularity_and_fallbacks():
+    t = datetime(2026, 6, 2, 14, 0)
+    photos = [M("a.jpg", t), M("b.jpg", t + timedelta(days=40)),
+              M("shot.png", modified=datetime(2025, 1, 5)), M("none.png")]
+    by_day = KeyGrouper(DateKey("day"), "date").plan(photos)
+    assert [g.folder_name() for g in by_day.groups] == ["2025-01-05", "2026-06-02", "2026-07-12", "Unknown date"]
+    assert by_day.groups[0].placements[Path("shot.png")] is Placement.ESTIMATED
+    assert by_day.groups[-1].placements[Path("none.png")] is Placement.UNKNOWN
+    assert "1 dated from file (estimated)" in by_day.summary()
+    by_year = KeyGrouper(DateKey("year"), "date").plan(photos)
+    assert [g.folder_name() for g in by_year.groups] == ["2025", "2026", "Unknown date"]
+    strict = KeyGrouper(DateKey("month", use_file_date=False), "date").plan(photos)
+    assert [g.folder_name() for g in strict.groups] == ["2026-06", "2026-07", "Unknown date"]
+    assert len(strict.no_location_group.photos) == 2
+
+
+def test_camera_type_orientation_size_keys():
+    photos = [M("a.jpg", camera="Apple iPhone 15"), M("b.jpg", camera="Apple iPhone 15", w=3000, h=4000),
+              M("c.heic", ftype="HEIC", w=1000, h=1000), M("d.png", ftype="PNG", w=None, h=None),
+              M("bad.jpg", error="broken")]
+    cam = KeyGrouper(CameraKey()).plan(photos)
+    assert [g.folder_name() for g in cam.groups] == ["Apple iPhone 15", "Unknown camera"]
+    assert [p.name for p in cam.unreadable] == ["bad.jpg"]
+    types = KeyGrouper(FileTypeKey()).plan(photos)
+    assert [g.folder_name() for g in types.groups] == ["JPEG", "HEIC", "PNG"]
+    orient = KeyGrouper(OrientationKey()).plan(photos)
+    assert {g.folder_name(): len(g.photos) for g in orient.groups} == {
+        "Landscape": 1, "Portrait": 1, "Square": 1, "Unknown orientation": 1}
+    assert orient.groups[-1].folder_name() == "Unknown orientation"
+    size = KeyGrouper(SizeKey()).plan(photos)
+    assert [g.folder_name() for g in size.groups] == ["Small (under 2 MP)", "Large (8-20 MP)", "Unknown size"]
+
+
+def test_sort_by_date_end_to_end(tmp_path):
+    src, out = _library(tmp_path), tmp_path / "out"
+    os.utime(src / "no_gps_alone.jpg", (datetime(2024, 2, 3, 12).timestamp(),) * 2)
+    settings = SortSettings(sort_by=SortBy.DATE)
+    s = PhotoSortSession()
+    s.scan(src, settings)
+    plan = s.build_plan(settings)
+    assert plan.sort_by == "date"
+    result = s.apply(out, settings)
+    assert result.copied == 6 and not result.errors
+    folders = sorted(p.name for p in out.iterdir() if p.is_dir())
+    assert folders == ["2024-02-03", "2026-06-02"]
+    rows = {r["file"]: r for r in csv.DictReader(open(out / MANIFEST_CSV))}
+    assert rows["no_gps_alone.jpg"]["date_source"] == "file modified"
+    assert rows["no_gps_alone.jpg"]["placed_by"] == "estimated"
+    assert rows["IMG_2.jpg"]["date_source"] == "exif"
+    assert rows["IMG_2.jpg"]["file_type"] == "JPEG"
+    geo = json.load(open(out / MANIFEST_GEOJSON))
+    assert geo["properties"]["sort_by"] == "date" and "radius_m" not in geo["properties"]
+
+
+def test_cli_sort_by_camera(tmp_path, capsys):
+    from placesorter.cli import main
+    src = _library(tmp_path)
+    Image.new("RGB", (4, 4)).save(src / "screenshot.png")
+    assert main([str(src), str(tmp_path / "out"), "--sort-by", "camera", "--dry-run"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("TestCam X1") and lines[1].startswith("Unknown camera")

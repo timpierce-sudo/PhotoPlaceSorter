@@ -14,6 +14,7 @@ from .clustering import DistanceClusterer, KeepSeparatePolicy, PhotoGrouper, Tim
 from .exif_reader import PhotoScanner
 from .models import Photo, SortPlan
 from .organizer import FileOrganizer, SortResult, TransferMode
+from .sorting import KeyGrouper, SortBy, make_key
 
 
 @dataclass
@@ -23,6 +24,9 @@ class SortSettings:
     time_window_min: float = 30.0
     recursive: bool = True
     mode: TransferMode = TransferMode.COPY
+    sort_by: SortBy = SortBy.PLACE
+    date_granularity: str = "day"   # day, month or year (Date sort only)
+    use_file_date: bool = True      # Date sort: fall back to the file's modified date
 
 
 class PhotoSortSession:
@@ -42,6 +46,10 @@ class PhotoSortSession:
         return self.photos
 
     def build_plan(self, settings: SortSettings) -> SortPlan:
+        if settings.sort_by is not SortBy.PLACE:
+            key = make_key(settings.sort_by, settings.date_granularity, settings.use_file_date)
+            self.plan = KeyGrouper(key, settings.sort_by.value).plan(self.photos)
+            return self.plan
         policy = (TimeMatchPolicy(timedelta(minutes=settings.time_window_min))
                   if settings.match_no_gps_by_time else KeepSeparatePolicy())
         grouper = PhotoGrouper(DistanceClusterer(settings.radius_m), policy)

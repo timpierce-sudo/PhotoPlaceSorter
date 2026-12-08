@@ -1,4 +1,4 @@
-"""Command-line use:  python -m placesorter.cli SOURCE OUTPUT [--radius 100] [--move]"""
+"""Command-line use:  python -m placesorter.cli SOURCE OUTPUT [--sort-by date] [--radius 100] [--move]"""
 from __future__ import annotations
 
 import argparse
@@ -7,12 +7,19 @@ from pathlib import Path
 
 from .organizer import TransferMode
 from .service import PhotoSortSession, SortSettings
+from .sorting import DATE_GRANULARITIES, SortBy
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Group photos into folders by GPS distance (offline).")
+    ap = argparse.ArgumentParser(description="Group photos into folders by place, date, camera and more (offline).")
     ap.add_argument("source", type=Path, help="folder with photos")
     ap.add_argument("output", type=Path, help="folder to create the place folders in")
+    ap.add_argument("--sort-by", choices=[s.value for s in SortBy], default="place",
+                    help="what to make folders by (default place = GPS distance)")
+    ap.add_argument("--date-by", choices=DATE_GRANULARITIES, default="day",
+                    help="with --sort-by date: one folder per day, month or year (default day)")
+    ap.add_argument("--no-file-date", action="store_true",
+                    help="with --sort-by date: don't use the file's modified date for photos without one")
     ap.add_argument("--radius", type=float, default=100.0, help="metres; photos this close are grouped (default 100)")
     ap.add_argument("--no-time-match", action="store_true", help="always put photos without GPS in 'No GPS location'")
     ap.add_argument("--time-window", type=float, default=30.0, help="minutes for matching no-GPS photos by time (default 30)")
@@ -25,7 +32,9 @@ def main(argv=None) -> int:
         ap.error(f"not a folder: {a.source}")
     settings = SortSettings(radius_m=a.radius, match_no_gps_by_time=not a.no_time_match,
                             time_window_min=a.time_window, recursive=not a.no_subfolders,
-                            mode=TransferMode.MOVE if a.move else TransferMode.COPY)
+                            mode=TransferMode.MOVE if a.move else TransferMode.COPY,
+                            sort_by=SortBy(a.sort_by), date_granularity=a.date_by,
+                            use_file_date=not a.no_file_date)
     session = PhotoSortSession()
     session.scan(a.source, settings, exclude=a.output)
     plan = session.build_plan(settings)

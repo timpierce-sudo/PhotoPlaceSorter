@@ -10,7 +10,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from .models import PhotoGroup, SortPlan
+from .models import PhotoGroup, Placement, SortPlan
 
 MANIFEST_CSV = "photo_locations.csv"
 MANIFEST_GEOJSON = "photo_locations.geojson"
@@ -128,6 +128,12 @@ class FileOrganizer:
             "taken_at": photo.taken_at.isoformat(sep=" ") if photo.taken_at else "",
             "camera": photo.camera,
             "placed_by": group.placements[photo.path].value,
+            "group": group.folder_name(),
+            "file_type": photo.file_type,
+            "width": photo.width or "",
+            "height": photo.height or "",
+            "date_source": ("exif" if photo.date_source == "exif" else
+                            "file modified" if group.placements[photo.path] is Placement.ESTIMATED else ""),
             "place_center_lat": f"{center.latitude:.7f}" if center else "",
             "place_center_lon": f"{center.longitude:.7f}" if center else "",
         }
@@ -147,8 +153,9 @@ class FileOrganizer:
                                  "coordinates": [float(r["longitude"]), float(r["latitude"])]},
                     "properties": {k: r[k] for k in ("file", "folder", "taken_at", "camera")},
                 })
-        geo = {"type": "FeatureCollection", "features": features,
-               "properties": {"radius_m": plan.radius_m,
-                              "created": datetime.now().isoformat(timespec="seconds")}}
+        props = {"sort_by": plan.sort_by, "created": datetime.now().isoformat(timespec="seconds")}
+        if plan.sort_by == "place":
+            props["radius_m"] = plan.radius_m
+        geo = {"type": "FeatureCollection", "features": features, "properties": props}
         with open(output_folder / MANIFEST_GEOJSON, "w", encoding="utf-8") as f:
             json.dump(geo, f, indent=1)

@@ -61,6 +61,9 @@ class Placement(Enum):
     GPS = "gps"                    # the photo's own GPS position
     TIME_MATCH = "time_match"      # no GPS; matched to a GPS photo taken close in time
     NO_LOCATION = "no_location"    # no GPS and nothing to match it to
+    METADATA = "metadata"          # sorted by a value read from the photo itself
+    ESTIMATED = "estimated"        # date taken from the file's modified time
+    UNKNOWN = "unknown"            # the photo doesn't have the field being sorted by
 
 
 @dataclass
@@ -72,6 +75,11 @@ class Photo:
     taken_at: Optional[datetime] = None
     camera: str = ""
     error: Optional[str] = None  # set when the file couldn't be read at all
+    file_type: str = ""                   # JPEG, HEIC, PNG, ...
+    width: Optional[int] = None           # as displayed (EXIF rotation applied)
+    height: Optional[int] = None
+    modified_at: Optional[datetime] = None  # file system modified time
+    date_source: str = ""                 # "exif" when taken_at came from metadata
 
     @property
     def name(self) -> str:
@@ -91,6 +99,7 @@ class PhotoGroup:
     is_no_location: bool = False
     index: int = 0
     max_spread_m: float = 0.0
+    label: str = ""  # folder name for non-place sorts (date, camera, ...)
 
     def add(self, photo: Photo, placement: Placement) -> None:
         self.photos.append(photo)
@@ -124,6 +133,8 @@ class PhotoGroup:
 
     def folder_name(self) -> str:
         """A folder name that is valid on macOS and Windows."""
+        if self.label:
+            return self.label
         if self.is_no_location:
             return "No GPS location"
         c = self.center
@@ -140,6 +151,7 @@ class SortPlan:
     groups: List[PhotoGroup]
     unreadable: List[Photo]
     radius_m: float
+    sort_by: str = "place"
 
     @property
     def place_groups(self) -> List[PhotoGroup]:
@@ -155,6 +167,17 @@ class SortPlan:
 
     def summary(self) -> str:
         nl = self.no_location_group
+        if self.sort_by != "place":
+            n = len(self.place_groups)
+            parts = [f"{self.photo_count} photos in {n} folder{'' if n == 1 else 's'}"]
+            estimated = sum(g.count(Placement.ESTIMATED) for g in self.groups)
+            if estimated:
+                parts.append(f"{estimated} dated from file (estimated)")
+            if nl:
+                parts.append(f"{len(nl.photos)} in “{nl.folder_name()}”")
+            if self.unreadable:
+                parts.append(f"{len(self.unreadable)} unreadable")
+            return ", ".join(parts)
         matched = sum(g.count(Placement.TIME_MATCH) for g in self.groups)
         parts = [f"{self.photo_count} photos in {len(self.place_groups)} places"]
         if matched:

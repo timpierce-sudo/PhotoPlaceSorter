@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Virtual environment
+.venv/
+
+# PyInstaller build output (./build_app.sh)
+build/
+dist/
+*.spec
+
+# macOS
+.DS_Store
