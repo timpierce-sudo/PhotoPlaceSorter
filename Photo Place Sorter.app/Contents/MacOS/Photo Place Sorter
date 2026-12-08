@@ -1,0 +1,7 @@
+#!/bin/bash
+# Starts Photo Place Sorter with the Python bundled inside this app.
+# Nothing is downloaded and the system/pyenv Python is not used.
+RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
+unset PYTHONHOME PYTHONPATH TCL_LIBRARY TK_LIBRARY
+export PYTHONDONTWRITEBYTECODE=1
+exec "$RES/python/bin/python3" -E -s "$RES/run.py" "$@"

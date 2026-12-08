@@ -1,0 +1,255 @@
+import csv
+import json
+import math
+import random
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+from PIL import ExifTags, Image
+
+from placesorter.clustering import (DistanceClusterer, KeepSeparatePolicy, PhotoGrouper,
+                                    TimeMatchPolicy)
+from placesorter.exif_reader import ExifReader, PhotoScanner
+from placesorter.models import GeoPoint, Photo, Placement
+from placesorter.organizer import MANIFEST_CSV, MANIFEST_GEOJSON, FileOrganizer, TransferMode
+from placesorter.service import PhotoSortSession, SortSettings
+
+
+def _dms(value):
+    value = abs(value)
+    d = int(value)
+    m = int((value - d) * 60)
+    s = round((value - d - m / 60) * 3600, 4)
+    return (float(d), float(m), s)
+
+
+def make_photo(path: Path, lat=None, lon=None, taken=None, fmt="JPEG"):
+    img = Image.new("RGB", (16, 12), (120, 160, 200))
+    exif = Image.Exif()
+    exif[271] = "TestCam"
+    exif[272] = "TestCam X1"
+    if lat is not None:
+        exif[ExifTags.Base.GPSInfo] = {
+            1: "N" if lat >= 0 else "S", 2: _dms(lat),
+            3: "E" if lon >= 0 else "W", 4: _dms(lon),
+        }
+    if taken is not None:
+        exif.get_ifd(ExifTags.IFD.Exif)[ExifTags.Base.DateTimeOriginal] = taken.strftime("%Y:%m:%d %H:%M:%S")
+    img.save(path, fmt, exif=exif)
+    return path
+
+
+def P(lat, lon, t=None, name="x.jpg"):
+    return Photo(path=Path(name), location=GeoPoint(lat, lon) if lat is not None else None, taken_at=t)
+
+
+# ---------- GeoPoint ----------
+
+def test_haversine_known_distance():
+    paris, london = GeoPoint(48.8566, 2.3522), GeoPoint(51.5074, -0.1278)
+    assert paris.distance_to(london) == pytest.approx(343_500, rel=0.01)
+
+
+def test_centroid_across_antimeridian():
+    c = GeoPoint.centroid([GeoPoint(0, 179.9), GeoPoint(0, -179.9)])
+    assert abs(abs(c.longitude) - 180) < 1e-6
+
+
+def test_invalid_coordinates_rejected():
+    with pytest.raises(ValueError):
+        GeoPoint(95, 0)
+    with pytest.raises(ValueError):
+        GeoPoint(float("nan"), 0)
+
+
+# ---------- EXIF reading ----------
+
+def test_reads_gps_and_time(tmp_path):
+    t = datetime(2026, 5, 14, 10, 11, 12)
+    photo = ExifReader().read(make_photo(tmp_path / "a.jpg", 37.774929, -122.419416, t))
+    assert photo.location.latitude == pytest.approx(37.774929, abs=1e-5)
+    assert photo.location.longitude == pytest.approx(-122.419416, abs=1e-5)
+    assert photo.taken_at == t
+    assert photo.camera == "TestCam X1"
+
+
+def test_southern_eastern_hemisphere(tmp_path):
+    photo = ExifReader().read(make_photo(tmp_path / "s.jpg", -33.8688, 151.2093))
+    assert photo.location.latitude == pytest.approx(-33.8688, abs=1e-5)
+    assert photo.location.longitude == pytest.approx(151.2093, abs=1e-5)
+
+
+def test_no_gps_and_zero_zero_treated_as_missing(tmp_path):
+    assert ExifReader().read(make_photo(tmp_path / "n.jpg")).location is None
+    assert ExifReader().read(make_photo(tmp_path / "z.jpg", 0.0, 0.0)).location is None
+
+
+def test_png_without_exif_and_corrupt_file(tmp_path):
+    Image.new("RGB", (4, 4)).save(tmp_path / "plain.png")
+    (tmp_path / "broken.jpg").write_bytes(b"not an image")
+    ok = ExifReader().read(tmp_path / "plain.png")
+    bad = ExifReader().read(tmp_path / "broken.jpg")
+    assert ok.error is None and ok.location is None
+    assert bad.error
+
+
+def test_scanner_finds_nested_skips_hidden_and_output(tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / ".hidden").mkdir()
+    (tmp_path / "out").mkdir()
+    make_photo(tmp_path / "a.JPG")
+    make_photo(tmp_path / "sub" / "b.jpeg")
+    make_photo(tmp_path / ".hidden" / "c.jpg")
+    make_photo(tmp_path / "out" / "d.jpg")
+    (tmp_path / "notes.txt").write_text("hi")
+    s = PhotoScanner()
+    names = [p.name for p in s.find_images(tmp_path, True, exclude=tmp_path / "out")]
+    assert names == ["a.JPG", "b.jpeg"]
+    assert [p.name for p in s.find_images(tmp_path, False)] == ["a.JPG"]
+
+
+# ---------- clustering ----------
+
+def _brute_force(points, radius):
+    n = len(points)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            i = parent[i]
+        return i
+    for i in range(n):
+        for j in range(i + 1, n):
+            if points[i].location.distance_to(points[j].location) <= radius:
+                parent[find(j)] = find(i)
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), set()).add(i)
+    return sorted(sorted(g) for g in groups.values())
+
+
+@pytest.mark.parametrize("center", [(37.77, -122.42), (89.99, 10.0), (0.0, 179.999), (-60.0, -45.0)])
+def test_grid_clustering_matches_brute_force(center):
+    rng = random.Random(42)
+    pts = []
+    for i in range(300):
+        lat = max(-90, min(90, center[0] + rng.uniform(-0.02, 0.02)))
+        lon = center[1] + rng.uniform(-0.05, 0.05)
+        lon = (lon + 180) % 360 - 180
+        pts.append(Photo(path=Path(f"{i}.jpg"), location=GeoPoint(lat, lon)))
+    for radius in (50, 300, 1500):
+        got = DistanceClusterer(radius).cluster(pts)
+        index = {id(p): i for i, p in enumerate(pts)}
+        got_sets = sorted(sorted(index[id(p)] for p in g) for g in got)
+        assert got_sets == _brute_force(pts, radius)
+
+
+def test_two_sites_kept_apart_and_chain_joined():
+    site_a = [P(40.0, -75.0), P(40.0003, -75.0)]   # ~33 m apart
+    site_b = [P(40.01, -75.0)]                     # ~1.1 km away
+    groups = DistanceClusterer(100).cluster(site_a + site_b)
+    assert sorted(len(g) for g in groups) == [1, 2]
+    chain = [P(40.0 + i * 0.0008, -75.0) for i in range(5)]  # 89 m steps
+    assert len(DistanceClusterer(100).cluster(chain)) == 1
+
+
+# ---------- grouping + no-GPS handling ----------
+
+def test_plan_orders_by_time_and_matches_no_gps_by_time():
+    t0 = datetime(2026, 3, 1, 9, 0)
+    photos = [
+        P(51.5, -0.12, t0 + timedelta(hours=3), "later.jpg"),
+        P(48.85, 2.35, t0, "first.jpg"),
+        P(None, None, t0 + timedelta(minutes=10), "indoor.jpg"),
+        P(None, None, t0 + timedelta(days=2), "far.jpg"),
+        P(None, None, None, "undated.jpg"),
+    ]
+    plan = PhotoGrouper(DistanceClusterer(200), TimeMatchPolicy(timedelta(minutes=30))).plan(photos)
+    first, second, nogps = plan.groups
+    assert [p.name for p in first.photos] == ["first.jpg", "indoor.jpg"]
+    assert first.placements[Path("indoor.jpg")] is Placement.TIME_MATCH
+    assert first.index == 1 and second.index == 2
+    assert nogps.is_no_location and sorted(p.name for p in nogps.photos) == ["far.jpg", "undated.jpg"]
+    assert first.folder_name() == "Place 01 - 2026-03-01 - 48.85000, 2.35000"
+    assert "1 placed by time" in plan.summary()
+
+
+def test_keep_separate_policy():
+    photos = [P(10, 10, datetime(2026, 1, 1)), P(None, None, datetime(2026, 1, 1), "n.jpg")]
+    plan = PhotoGrouper(DistanceClusterer(100), KeepSeparatePolicy()).plan(photos)
+    assert plan.no_location_group.photos[0].name == "n.jpg"
+
+
+def test_all_photos_without_gps():
+    plan = PhotoGrouper(DistanceClusterer(100)).plan([P(None, None, name="a.jpg")])
+    assert len(plan.groups) == 1 and plan.groups[0].folder_name() == "No GPS location"
+
+
+# ---------- organizer / end to end ----------
+
+def _library(tmp_path):
+    src = tmp_path / "src"
+    (src / "card2").mkdir(parents=True)
+    t = datetime(2026, 6, 2, 14, 0)
+    make_photo(src / "IMG_1.jpg", 34.05220, -118.24370, t)
+    make_photo(src / "IMG_2.jpg", 34.05230, -118.24360, t + timedelta(minutes=2))
+    make_photo(src / "card2" / "IMG_1.jpg", 34.05225, -118.24365, t + timedelta(minutes=3))  # same name!
+    make_photo(src / "IMG_3.jpg", 34.10000, -118.30000, t + timedelta(hours=2))
+    make_photo(src / "no_gps_same_visit.jpg", taken=t + timedelta(minutes=5))
+    make_photo(src / "no_gps_alone.jpg")
+    (src / "IMG_1.xmp").write_text("<xmp/>")
+    (src / "bad.jpg").write_bytes(b"garbage")
+    return src
+
+
+def test_copy_end_to_end(tmp_path):
+    src, out = _library(tmp_path), tmp_path / "out"
+    s = PhotoSortSession()
+    settings = SortSettings(radius_m=100)
+    s.scan(src, settings)
+    plan = s.build_plan(settings)
+    result = s.apply(out, settings)
+    assert result.copied == 6 and not result.errors
+    folders = sorted(p.name for p in out.iterdir() if p.is_dir())
+    assert len(folders) == 3 and folders[0] == "No GPS location"
+    assert [p.name for p in (out / "No GPS location").iterdir()] == ["no_gps_alone.jpg"]
+    place1 = out / folders[1]
+    assert sorted(p.name for p in place1.iterdir()) == [
+        "IMG_1 (2).jpg", "IMG_1.jpg", "IMG_1.xmp", "IMG_2.jpg", "no_gps_same_visit.jpg"]
+    assert (src / "IMG_1.jpg").exists()  # copy leaves originals
+    rows = list(csv.DictReader(open(out / MANIFEST_CSV)))
+    assert len(rows) == 6
+    assert {r["placed_by"] for r in rows} == {"gps", "time_match", "no_location"}
+    geo = json.load(open(out / MANIFEST_GEOJSON))
+    assert len(geo["features"]) == 4
+    assert [p.name for p in plan.unreadable] == ["bad.jpg"]
+
+
+def test_move_and_rerun_never_overwrites(tmp_path):
+    src, out = _library(tmp_path), tmp_path / "out"
+    settings = SortSettings(radius_m=100, mode=TransferMode.MOVE)
+    s = PhotoSortSession()
+    s.scan(src, settings)
+    s.apply(out, settings)
+    assert not (src / "IMG_2.jpg").exists()
+    # sort a second batch with a clashing name into the same output
+    src2 = tmp_path / "src2"
+    src2.mkdir()
+    make_photo(src2 / "IMG_2.jpg", 34.05230, -118.24360, datetime(2026, 6, 2, 14, 2))
+    s2 = PhotoSortSession()
+    s2.scan(src2, SortSettings())
+    s2.apply(out, SortSettings())
+    assert len(list(out.rglob("IMG_2*.jpg"))) == 2  # both kept, nothing overwritten
+
+
+def test_folder_name_is_windows_safe():
+    assert FileOrganizer._safe_name('a:b*c?"d') == "a_b_c__d"
+
+
+def test_cli_dry_run(tmp_path, capsys):
+    from placesorter.cli import main
+    src = _library(tmp_path)
+    assert main([str(src), str(tmp_path / "out"), "--dry-run"]) == 0
+    assert "places" in capsys.readouterr().out
+    assert not (tmp_path / "out").exists()

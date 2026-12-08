@@ -1,0 +1,2 @@
+Pillow>=10.1
+pillow-heif>=0.16   # iPhone HEIC photos (optional, but recommended)
