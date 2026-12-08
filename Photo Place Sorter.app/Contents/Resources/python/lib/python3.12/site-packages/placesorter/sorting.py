@@ -1,0 +1,171 @@
+"""Grouping photos by a metadata value: date, camera, file type, orientation or size.
+
+GPS place grouping lives in :mod:`clustering`; this module covers every other
+"Sort by" choice. Each choice is a :class:`SortKey` that turns a photo into a
+folder label, or ``None`` when the photo doesn't have that information. Those
+photos go to one "Unknown ..." folder, listed last.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from datetime import datetime
+from enum import Enum
+from typing import Any, Dict, Optional, Sequence, Tuple
+
+from .models import Photo, PhotoGroup, Placement, SortPlan
+
+KeyResult = Tuple[str, Any, Placement]  # (folder label, ordering value, how it was placed)
+
+
+class SortBy(Enum):
+    PLACE = "place"
+    DATE = "date"
+    CAMERA = "camera"
+    FILE_TYPE = "type"
+    ORIENTATION = "orientation"
+    SIZE = "size"
+
+    @property
+    def label(self) -> str:
+        return _SORT_LABELS[self]
+
+    @classmethod
+    def from_label(cls, label: str) -> "SortBy":
+        return next(s for s in cls if s.label == label)
+
+
+_SORT_LABELS = {
+    SortBy.PLACE: "Place (GPS distance)",
+    SortBy.DATE: "Date taken",
+    SortBy.CAMERA: "Camera / phone",
+    SortBy.FILE_TYPE: "File type",
+    SortBy.ORIENTATION: "Orientation",
+    SortBy.SIZE: "Image size",
+}
+
+DATE_GRANULARITIES = ("day", "month", "year")
+
+
+class SortKey(ABC):
+    unknown_label: str = "Unknown"
+    chronological: bool = False  # order folders by value (dates) instead of by size
+
+    @abstractmethod
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        """Return (label, order, placement), or None when the photo lacks the field."""
+
+
+class DateKey(SortKey):
+    unknown_label = "Unknown date"
+    chronological = True
+    _FORMATS = {"day": "%Y-%m-%d", "month": "%Y-%m", "year": "%Y"}
+
+    def __init__(self, granularity: str = "day", use_file_date: bool = True) -> None:
+        if granularity not in self._FORMATS:
+            raise ValueError(f"granularity must be one of {DATE_GRANULARITIES}")
+        self.fmt = self._FORMATS[granularity]
+        self.use_file_date = use_file_date
+
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        when, how = photo.taken_at, Placement.METADATA
+        if when is None and self.use_file_date and photo.modified_at:
+            when, how = photo.modified_at, Placement.ESTIMATED
+        if when is None:
+            return None
+        label = when.strftime(self.fmt)
+        return label, label, how
+
+
+class CameraKey(SortKey):
+    unknown_label = "Unknown camera"
+
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        cam = (photo.camera or "").strip()
+        return (cam, cam.lower(), Placement.METADATA) if cam else None
+
+
+class FileTypeKey(SortKey):
+    unknown_label = "Unknown file type"
+
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        t = photo.file_type or photo.path.suffix.lstrip(".").upper()
+        return (t, t, Placement.METADATA) if t else None
+
+
+class OrientationKey(SortKey):
+    unknown_label = "Unknown orientation"
+
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        w, h = photo.width, photo.height
+        if not w or not h:
+            return None
+        if abs(w - h) <= 0.02 * max(w, h):
+            label = "Square"
+        else:
+            label = "Landscape" if w > h else "Portrait"
+        return label, label, Placement.METADATA
+
+
+class SizeKey(SortKey):
+    unknown_label = "Unknown size"
+    chronological = True  # small to large reads better than by count
+    BUCKETS = ((2.0, "Small (under 2 MP)"), (8.0, "Medium (2-8 MP)"),
+               (20.0, "Large (8-20 MP)"), (float("inf"), "Very large (20+ MP)"))
+
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        if not photo.width or not photo.height:
+            return None
+        mp = photo.width * photo.height / 1_000_000
+        for n, (limit, label) in enumerate(self.BUCKETS):
+            if mp < limit:
+                return label, n, Placement.METADATA
+        return None  # pragma: no cover - last bucket is unbounded
+
+
+def make_key(sort_by: SortBy, date_granularity: str = "day", use_file_date: bool = True) -> SortKey:
+    if sort_by is SortBy.DATE:
+        return DateKey(date_granularity, use_file_date)
+    keys = {SortBy.CAMERA: CameraKey, SortBy.FILE_TYPE: FileTypeKey,
+            SortBy.ORIENTATION: OrientationKey, SortBy.SIZE: SizeKey}
+    if sort_by not in keys:
+        raise ValueError(f"no metadata key for {sort_by}")
+    return keys[sort_by]()
+
+
+class KeyGrouper:
+    """Builds a :class:`SortPlan` with one folder per key value. Touches no files."""
+
+    def __init__(self, key: SortKey, sort_by: str = "") -> None:
+        self.key = key
+        self.sort_by = sort_by or "metadata"
+
+    def plan(self, photos: Sequence[Photo]) -> SortPlan:
+        unreadable = [p for p in photos if p.error]
+        buckets: Dict[str, PhotoGroup] = {}
+        order: Dict[str, Any] = {}
+        unknown = PhotoGroup(is_no_location=True, label=self.key.unknown_label)
+        for p in photos:
+            if p.error:
+                continue
+            k = self.key.key(p)
+            if k is None:
+                unknown.add(p, Placement.UNKNOWN)
+                continue
+            label, value, how = k
+            if label not in buckets:
+                buckets[label] = PhotoGroup(label=label)
+                order[label] = value
+            buckets[label].add(p, how)
+
+        if self.key.chronological:
+            groups = sorted(buckets.values(), key=lambda g: order[g.label])
+        else:
+            groups = sorted(buckets.values(), key=lambda g: (-len(g.photos), str(order[g.label])))
+        far_future = datetime.max
+        for n, g in enumerate(groups, 1):
+            g.index = n
+        if unknown.photos:
+            groups.append(unknown)
+        for g in groups:
+            g.photos.sort(key=lambda p: (p.taken_at or far_future, p.name.lower()))
+        return SortPlan(groups=groups, unreadable=unreadable, radius_m=0.0, sort_by=self.sort_by)

@@ -15,6 +15,7 @@ from . import APP_NAME, __version__
 from .models import Placement, SortPlan
 from .organizer import SortResult, TransferMode
 from .service import PhotoSortSession, SortSettings
+from .sorting import DATE_GRANULARITIES, SortBy
 
 DISTANCE_PRESETS = [("Same room / spot (15 m)", 15), ("Same building / lot (50 m)", 50),
                     ("Same block (100 m)", 100), ("Same neighborhood (500 m)", 500),
@@ -89,6 +90,9 @@ class PlaceSorterApp:
         self.time_match_var = tk.BooleanVar(value=True)
         self.time_window_var = tk.IntVar(value=30)
         self.mode_var = tk.StringVar(value=TransferMode.COPY.value)
+        self.sort_by_var = tk.StringVar(value=SortBy.PLACE.label)
+        self.date_by_var = tk.StringVar(value="day")
+        self.use_file_date_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="Choose a folder of photos to start.")
         self._set_radius_m(100)
         self._update_radius_text()
@@ -99,7 +103,10 @@ class PlaceSorterApp:
                             match_no_gps_by_time=self.time_match_var.get(),
                             time_window_min=max(1, int(self.time_window_var.get() or 30)),
                             recursive=self.recursive_var.get(),
-                            mode=TransferMode(self.mode_var.get()))
+                            mode=TransferMode(self.mode_var.get()),
+                            sort_by=SortBy.from_label(self.sort_by_var.get()),
+                            date_granularity=self.date_by_var.get(),
+                            use_file_date=self.use_file_date_var.get())
 
     def _radius_m(self) -> float:
         # slider is logarithmic: 0..100 -> 5 m .. 20 km
@@ -137,20 +144,41 @@ class PlaceSorterApp:
         # Step 2: grouping options
         opts = ttk.LabelFrame(outer, text="2. How to group", padding=10)
         opts.pack(fill=tk.X, pady=(10, 0))
-        ttk.Label(opts, text="Group photos taken within").grid(row=0, column=0, sticky="w")
-        scale = ttk.Scale(opts, from_=0, to=100, variable=self.radius_var, orient=tk.HORIZONTAL)
+
+        sortrow = ttk.Frame(opts)
+        sortrow.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        ttk.Label(sortrow, text="Sort into folders by:").pack(side=tk.LEFT)
+        sort_box = ttk.Combobox(sortrow, textvariable=self.sort_by_var, state="readonly", width=22,
+                                values=[s.label for s in SortBy])
+        sort_box.pack(side=tk.LEFT, padx=6)
+        sort_box.bind("<<ComboboxSelected>>", lambda _e: self._on_sort_by_changed())
+        self.date_opts = ttk.Frame(sortrow)
+        ttk.Label(self.date_opts, text="one folder per").pack(side=tk.LEFT, padx=(8, 4))
+        date_box = ttk.Combobox(self.date_opts, textvariable=self.date_by_var, state="readonly",
+                                width=7, values=list(DATE_GRANULARITIES))
+        date_box.pack(side=tk.LEFT)
+        date_box.bind("<<ComboboxSelected>>", lambda _e: self._on_options_changed())
+        ttk.Checkbutton(self.date_opts, text="Use the file's date when a photo has none",
+                        variable=self.use_file_date_var,
+                        command=self._on_options_changed).pack(side=tk.LEFT, padx=(10, 0))
+
+        # Distance and no-GPS options only apply when sorting by place.
+        self.place_opts = place = ttk.Frame(opts)
+        place.grid(row=1, column=0, columnspan=4, sticky="ew")
+        ttk.Label(place, text="Group photos taken within").grid(row=0, column=0, sticky="w")
+        scale = ttk.Scale(place, from_=0, to=100, variable=self.radius_var, orient=tk.HORIZONTAL)
         scale.grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Label(opts, textvariable=self.radius_text, width=10).grid(
+        ttk.Label(place, textvariable=self.radius_text, width=10).grid(
             row=0, column=2, sticky="w")
-        presets = ttk.Frame(opts)
+        presets = ttk.Frame(place)
         presets.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 6))
         ttk.Label(presets, text="Presets:").pack(side=tk.LEFT, padx=(0, 6))
         for label, metres in DISTANCE_PRESETS:
             ttk.Button(presets, text=label.split(" (")[0],
                        command=lambda m=metres: self._set_radius_m(m)).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Label(opts, text="of each other", style="Hint.TLabel").grid(row=0, column=3, sticky="w")
+        ttk.Label(place, text="of each other", style="Hint.TLabel").grid(row=0, column=3, sticky="w")
 
-        nogps = ttk.Frame(opts)
+        nogps = ttk.Frame(place)
         nogps.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
         ttk.Checkbutton(nogps, text="Photos without GPS: put them with the photo taken closest in time, within",
                         variable=self.time_match_var, command=self._on_options_changed).pack(side=tk.LEFT)
@@ -160,9 +188,10 @@ class PlaceSorterApp:
         spin.bind("<FocusOut>", lambda _e: self._on_options_changed())
         spin.bind("<Return>", lambda _e: self._on_options_changed())
         ttk.Label(nogps, text="minutes. Others go to “No GPS location”.").pack(side=tk.LEFT)
+        place.columnconfigure(1, weight=1)
 
         mode = ttk.Frame(opts)
-        mode.grid(row=3, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        mode.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
         ttk.Label(mode, text="Files:").pack(side=tk.LEFT)
         ttk.Radiobutton(mode, text="Copy (originals stay where they are)", value="copy",
                         variable=self.mode_var).pack(side=tk.LEFT, padx=6)
@@ -244,6 +273,28 @@ class PlaceSorterApp:
 
     def _on_options_changed(self) -> None:
         self._regroup()
+
+    def _on_sort_by_changed(self) -> None:
+        by_place = self._sort_by() is SortBy.PLACE
+        self._set_enabled(self.place_opts, by_place)
+        if self._sort_by() is SortBy.DATE:
+            self.date_opts.pack(side=tk.LEFT)
+        else:
+            self.date_opts.pack_forget()
+        self.tree.heading("center", text="Location" if by_place else "Detail")
+        self._regroup()
+
+    def _sort_by(self) -> SortBy:
+        return SortBy.from_label(self.sort_by_var.get())
+
+    def _set_enabled(self, widget: tk.Misc, enabled: bool) -> None:
+        for child in widget.winfo_children():
+            if hasattr(child, "state"):
+                try:
+                    child.state(["!disabled"] if enabled else ["disabled"])
+                except tk.TclError:
+                    pass
+            self._set_enabled(child, enabled)
 
     def _regroup(self) -> None:
         self._regroup_job = None
@@ -352,27 +403,48 @@ class PlaceSorterApp:
 
     def _show_plan(self, plan: SortPlan) -> None:
         self.tree.delete(*self.tree.get_children())
+        by_place = plan.sort_by == "place"
         for g in plan.groups:
-            spread = "" if g.is_no_location else (
+            spread = "" if g.is_no_location or not by_place else (
                 f"{g.max_spread_m / 1000:.1f} km" if g.max_spread_m >= 1000 else f"{g.max_spread_m:.0f} m")
             parent = self.tree.insert("", tk.END, text=g.folder_name(), open=False,
-                                      values=(len(g.photos), g.date_label(), str(g.center or "—"), spread),
+                                      values=(len(g.photos), g.date_label(),
+                                              str(g.center or "—") if by_place else "", spread),
                                       tags=("nogps",) if g.is_no_location else ())
             for p in g.photos:
                 how = g.placements[p.path]
-                note = {Placement.GPS: str(p.location),
-                        Placement.TIME_MATCH: "no GPS · matched by time",
-                        Placement.NO_LOCATION: "no GPS"}[how]
-                tag = {Placement.TIME_MATCH: ("inferred",), Placement.NO_LOCATION: ("nogps",)}.get(how, ())
+                note = self._photo_note(p, how, by_place)
+                tag = {Placement.TIME_MATCH: ("inferred",), Placement.ESTIMATED: ("inferred",),
+                       Placement.NO_LOCATION: ("nogps",), Placement.UNKNOWN: ("nogps",)}.get(how, ())
                 when = p.taken_at.strftime("%Y-%m-%d %H:%M") if p.taken_at else ""
+                if how is Placement.ESTIMATED and p.modified_at:
+                    when = p.modified_at.strftime("%Y-%m-%d %H:%M") + " (file)"
                 self.tree.insert(parent, tk.END, text=p.name, values=("", when, note, ""), tags=tag)
         if plan.unreadable:
             parent = self.tree.insert("", tk.END, text="Skipped (could not be read)",
                                       values=(len(plan.unreadable), "", "", ""), tags=("nogps",))
             for p in plan.unreadable:
                 self.tree.insert(parent, tk.END, text=p.name, values=("", "", p.error or "", ""))
-        self.status_var.set(plan.summary() + ". Adjust the distance to regroup instantly.")
+        hint = ". Adjust the distance to regroup instantly." if by_place else ". Change “Sort by” to regroup instantly."
+        self.status_var.set(plan.summary() + hint)
         self._refresh_buttons()
+
+
+    @staticmethod
+    def _photo_note(p, how: Placement, by_place: bool) -> str:
+        if how is Placement.GPS:
+            return str(p.location)
+        if how is Placement.TIME_MATCH:
+            return "no GPS · matched by time"
+        if how is Placement.NO_LOCATION:
+            return "no GPS"
+        if how is Placement.ESTIMATED:
+            return "no date in photo · using file date (estimated)"
+        size = f"{p.width}×{p.height}" if p.width and p.height else ""
+        bits = [b for b in (p.file_type, size, p.camera) if b]
+        detail = " · ".join(bits)
+        return f"missing this info · {detail}" if how is Placement.UNKNOWN and detail else (
+            detail or "no metadata")
 
 
 def main() -> None:
