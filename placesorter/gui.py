@@ -9,14 +9,21 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Callable, List, Optional, Tuple
+from tkinter import font as tkfont
+from typing import Callable, Dict, List, Optional, Tuple
 
 from . import APP_NAME, __version__
 from .exif_reader import IMAGE_EXTENSIONS
-from .models import Placement, SortPlan
+from .models import Photo, PhotoGroup, Placement, SortPlan
 from .organizer import SortResult, TransferMode
 from .service import PhotoSortSession, SortSettings
 from .sorting import DATE_GRANULARITIES, SortBy
+from .thumbnails import ThumbnailLoader
+
+try:  # Pillow's Tk bridge; previews are simply hidden if it's missing
+    from PIL import ImageTk
+except Exception:  # pragma: no cover - depends on install
+    ImageTk = None
 
 DISTANCE_PRESETS = [("Same room / spot (15 m)", 15), ("Same building / lot (50 m)", 50),
                     ("Same block (100 m)", 100), ("Same neighborhood (500 m)", 500),
@@ -64,6 +71,172 @@ class BackgroundTask:
         self.cancel_flag.set()
 
 
+PLACEMENT_TEXT = {
+    Placement.GPS: "its own GPS position",
+    Placement.TIME_MATCH: "time: no GPS, taken close in time to a photo here",
+    Placement.NO_LOCATION: "no GPS and nothing taken close in time",
+    Placement.METADATA: "its metadata",
+    Placement.ESTIMATED: "the file's date (the photo has no date of its own)",
+    Placement.UNKNOWN: "missing information",
+}
+
+
+def photo_details(photo: Photo, group: Optional[PhotoGroup] = None,
+                  how: Optional[Placement] = None) -> str:
+    """The facts shown under a photo's preview, one per line."""
+    if photo.taken_at:
+        taken = photo.taken_at.strftime("%Y-%m-%d %H:%M")
+    elif photo.modified_at:
+        taken = f"unknown (file date {photo.modified_at:%Y-%m-%d %H:%M})"
+    else:
+        taken = "unknown"
+    size = ""
+    if photo.width and photo.height:
+        size = f"{photo.width} × {photo.height} ({photo.width * photo.height / 1e6:.1f} MP)"
+    lines = [
+        ("Taken", taken),
+        ("Location", str(photo.location) if photo.location else "no GPS"),
+        ("Camera", photo.camera or "unknown"),
+        ("File", " · ".join(b for b in (photo.file_type, size) if b) or "unknown"),
+    ]
+    if group is not None:
+        lines.append(("Folder", group.folder_name()))
+    if how is not None:
+        lines.append(("Placed by", PLACEMENT_TEXT[how]))
+    lines.append(("Path", str(photo.path)))
+    return "\n".join(f"{k}:  {v}" for k, v in lines)
+
+
+class PreviewPanel(ttk.Frame):
+    """Right-hand panel: a large preview of one photo, or thumbnails of a folder."""
+
+    BIG = 300          # px, longest side of a single-photo preview
+    THUMB = 88         # px, folder thumbnails
+    COLUMNS = 3
+    MAX_THUMBS = 12
+
+    def __init__(self, parent, on_pick: Callable[[Path], None], on_open: Callable[[Path], None]) -> None:
+        super().__init__(parent, padding=(12, 4, 4, 4))
+        self.on_pick, self.on_open = on_pick, on_open
+        self.loader = ThumbnailLoader() if ImageTk else None
+        self._ticket = 0
+        self._targets: Dict[Tuple[str, int], ttk.Label] = {}
+        self._refs: List[object] = []      # Tk images must stay referenced
+        self._current: Optional[Path] = None
+
+        title_font = tkfont.nametofont("TkDefaultFont").copy()
+        title_font.configure(weight="bold", size=title_font.actual("size") + 2)
+        self.title = ttk.Label(self, font=title_font, wraplength=self.BIG)
+        self.title.pack(anchor="w")
+        self.subtitle = ttk.Label(self, style="Hint.TLabel", wraplength=self.BIG)
+        self.subtitle.pack(anchor="w", pady=(0, 8))
+        self.image = ttk.Label(self, anchor="center")
+        self.grid_box = ttk.Frame(self)
+        self.details = ttk.Label(self, justify=tk.LEFT, wraplength=self.BIG)
+        self.open_btn = ttk.Button(self, text="Open photo", command=self._open_current)
+        self.show_nothing()
+        self.after(60, self._poll)
+
+    # ---- what to show ----
+
+    def show_nothing(self, text: str = "Click a photo to preview it, or a folder to see what's inside.") -> None:
+        self._reset()
+        self.title.configure(text="Preview")
+        self.subtitle.configure(text=text)
+
+    def show_photo(self, photo: Photo, group: Optional[PhotoGroup], how: Optional[Placement]) -> None:
+        self._reset()
+        self._current = photo.path
+        self.title.configure(text=photo.name)
+        self.subtitle.configure(text="")
+        self.image.configure(text="Loading preview…", image="", width=0)
+        self.image.pack(anchor="center", pady=(0, 10))
+        self.details.configure(text=photo_details(photo, group, how))
+        self.details.pack(anchor="w", fill=tk.X)
+        self.open_btn.pack(anchor="w", pady=(10, 0))
+        self._load([(photo.path, self.BIG, self.image)])
+
+    def show_group(self, group: PhotoGroup) -> None:
+        self._reset()
+        n = len(group.photos)
+        self.title.configure(text=group.folder_name())
+        self.subtitle.configure(text=f"{n} photo{'s' if n != 1 else ''} · {group.date_label()}"
+                                     + ("  ·  click one to see it" if n else ""))
+        self.grid_box.pack(anchor="w")
+        wanted = []
+        for i, p in enumerate(group.photos[:self.MAX_THUMBS]):
+            cell = ttk.Label(self.grid_box, text="…", anchor="center", cursor="hand2")
+            cell.grid(row=i // self.COLUMNS, column=i % self.COLUMNS, padx=3, pady=3)
+            cell.bind("<Button-1>", lambda _e, path=p.path: self.on_pick(path))
+            wanted.append((p.path, self.THUMB, cell))
+        if n > self.MAX_THUMBS:
+            ttk.Label(self.grid_box, text=f"and {n - self.MAX_THUMBS} more…", style="Hint.TLabel").grid(
+                row=self.MAX_THUMBS // self.COLUMNS + 1, column=0, columnspan=self.COLUMNS, sticky="w", pady=(4, 0))
+        self._load(wanted)
+
+    def show_unreadable(self, photo: Photo) -> None:
+        self._reset()
+        self.title.configure(text=photo.name)
+        self.subtitle.configure(text="This file could not be read, so it won't be sorted.")
+        self.details.configure(text=f"Error:  {photo.error}\nPath:  {photo.path}")
+        self.details.pack(anchor="w", fill=tk.X)
+
+    # ---- internals ----
+
+    def _reset(self) -> None:
+        for w in (self.image, self.grid_box, self.details, self.open_btn):
+            w.pack_forget()
+        for child in self.grid_box.winfo_children():
+            child.destroy()
+        self._targets.clear()
+        self._refs.clear()
+        self._current = None
+        if self.loader:
+            self._ticket = self.loader.request([])  # drop anything still waiting
+
+    def _load(self, wanted: List[Tuple[Path, int, ttk.Label]]) -> None:
+        if not self.loader:
+            for _, _, label in wanted:
+                label.configure(text="(preview needs Pillow's Tk support)")
+            return
+        todo = []
+        for path, size, label in wanted:
+            img = self.loader.cached(path, size)
+            if img is not None:
+                self._set_image(label, img)
+            else:
+                self._targets[(str(path), size)] = label
+                todo.append((path, size))
+        self._ticket = self.loader.request(todo)
+
+    def _set_image(self, label: ttk.Label, img) -> None:
+        tk_img = ImageTk.PhotoImage(img)
+        self._refs.append(tk_img)
+        label.configure(image=tk_img, text="")
+
+    def _poll(self) -> None:
+        if self.loader:
+            try:
+                while True:
+                    ticket, path, size, img = self.loader.results.get_nowait()
+                    if ticket != self._ticket:
+                        continue  # the user has moved on
+                    label = self._targets.pop((str(path), size), None)
+                    if label is None or not label.winfo_exists():
+                        continue
+                    if img is None:
+                        label.configure(text="No preview available", image="")
+                    else:
+                        self._set_image(label, img)
+            except queue.Empty:
+                pass
+        self.after(60, self._poll)
+
+    def _open_current(self) -> None:
+        if self._current:
+            self.on_open(self._current)
+
+
 class PlaceSorterApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -73,10 +246,11 @@ class PlaceSorterApp:
         self._scanned_recursive: Optional[bool] = None
         self._chosen_files: List[Path] = []  # set by "Choose files…"
         self._files_label = ""               # what the entry shows for those files
+        self._items: Dict[str, tuple] = {}    # tree row id -> ("photo", photo, group, how) / ("group", group)
 
         root.title(APP_NAME)
-        root.geometry("1040x700")
-        root.minsize(820, 560)
+        root.geometry("1240x800")
+        root.minsize(980, 620)
         self._init_vars()
         self._build_style()
         self._build_ui()
@@ -217,8 +391,12 @@ class PlaceSorterApp:
         self.open_btn = ttk.Button(actions, text="Open output folder", command=self._open_output)
         self.open_btn.pack(side=tk.RIGHT)
 
-        tree_frame = ttk.Frame(outer)
-        tree_frame.pack(fill=tk.BOTH, expand=True)
+        panes = ttk.PanedWindow(outer, orient=tk.HORIZONTAL)
+        panes.pack(fill=tk.BOTH, expand=True)
+        tree_frame = ttk.Frame(panes)
+        self.preview = PreviewPanel(panes, on_pick=self._select_photo, on_open=self._open_path)
+        panes.add(tree_frame, weight=3)
+        panes.add(self.preview, weight=1)
         cols = ("photos", "dates", "center", "spread")
         self.tree = ttk.Treeview(tree_frame, columns=cols, show="tree headings")
         self.tree.heading("#0", text="Folder / photo")
@@ -226,11 +404,13 @@ class PlaceSorterApp:
         self.tree.heading("dates", text="Taken")
         self.tree.heading("center", text="Location")
         self.tree.heading("spread", text="Spread")
-        self.tree.column("#0", width=380)
-        self.tree.column("photos", width=70, anchor="center")
-        self.tree.column("dates", width=200)
-        self.tree.column("center", width=200)
-        self.tree.column("spread", width=90, anchor="e")
+        self.tree.column("#0", width=300)
+        self.tree.column("photos", width=60, anchor="center")
+        self.tree.column("dates", width=170)
+        self.tree.column("center", width=190)
+        self.tree.column("spread", width=70, anchor="e")
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_tree_select())
+        self.tree.bind("<Double-1>", lambda _e: self._on_tree_double_click())
         self.tree.tag_configure("inferred", foreground="#a05a00")
         self.tree.tag_configure("nogps", foreground="#b00020")
         ysb = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
@@ -422,6 +602,13 @@ class PlaceSorterApp:
         if not path.is_dir():
             messagebox.showinfo(APP_NAME, "The output folder doesn't exist yet. Sort some photos first.")
             return
+        self._open_path(path)
+
+    @staticmethod
+    def _open_path(path: Path) -> None:
+        """Open a file or folder with the computer's usual app."""
+        if not Path(path).exists():
+            return
         if sys.platform == "darwin":
             subprocess.Popen(["open", str(path)])
         elif sys.platform.startswith("win"):
@@ -438,7 +625,9 @@ class PlaceSorterApp:
     # ---------- preview ----------
 
     def _show_plan(self, plan: SortPlan) -> None:
+        keep = self._selected_photo_path()
         self.tree.delete(*self.tree.get_children())
+        self._items.clear()
         by_place = plan.sort_by == "place"
         for g in plan.groups:
             spread = "" if g.is_no_location or not by_place else (
@@ -447,6 +636,7 @@ class PlaceSorterApp:
                                       values=(len(g.photos), g.date_label(),
                                               str(g.center or "—") if by_place else "", spread),
                                       tags=("nogps",) if g.is_no_location else ())
+            self._items[parent] = ("group", g)
             for p in g.photos:
                 how = g.placements[p.path]
                 note = self._photo_note(p, how, by_place)
@@ -455,15 +645,54 @@ class PlaceSorterApp:
                 when = p.taken_at.strftime("%Y-%m-%d %H:%M") if p.taken_at else ""
                 if how is Placement.ESTIMATED and p.modified_at:
                     when = p.modified_at.strftime("%Y-%m-%d %H:%M") + " (file)"
-                self.tree.insert(parent, tk.END, text=p.name, values=("", when, note, ""), tags=tag)
+                iid = self.tree.insert(parent, tk.END, text=p.name, values=("", when, note, ""), tags=tag)
+                self._items[iid] = ("photo", p, g, how)
         if plan.unreadable:
             parent = self.tree.insert("", tk.END, text="Skipped (could not be read)",
                                       values=(len(plan.unreadable), "", "", ""), tags=("nogps",))
             for p in plan.unreadable:
-                self.tree.insert(parent, tk.END, text=p.name, values=("", "", p.error or "", ""))
+                iid = self.tree.insert(parent, tk.END, text=p.name, values=("", "", p.error or "", ""))
+                self._items[iid] = ("unreadable", p)
         hint = ". Adjust the distance to regroup instantly." if by_place else ". Change “Sort by” to regroup instantly."
         self.status_var.set(plan.summary() + hint)
         self._refresh_buttons()
+        if not (keep and self._select_photo(keep)):
+            self.preview.show_nothing()
+
+    # ---------- preview panel ----------
+
+    def _selected_photo_path(self) -> Optional[Path]:
+        sel = self.tree.selection()
+        item = self._items.get(sel[0]) if sel else None
+        return item[1].path if item and item[0] in ("photo", "unreadable") else None
+
+    def _select_photo(self, path: Path) -> bool:
+        """Highlight a photo in the list (opening its folder); the preview follows."""
+        for iid, item in self._items.items():
+            if item[0] in ("photo", "unreadable") and item[1].path == path:
+                self.tree.item(self.tree.parent(iid), open=True)
+                self.tree.selection_set(iid)
+                self.tree.focus(iid)
+                self.tree.see(iid)
+                return True
+        return False
+
+    def _on_tree_select(self) -> None:
+        sel = self.tree.selection()
+        item = self._items.get(sel[0]) if sel else None
+        if item is None:
+            self.preview.show_nothing()
+        elif item[0] == "photo":
+            self.preview.show_photo(item[1], item[2], item[3])
+        elif item[0] == "group":
+            self.preview.show_group(item[1])
+        else:
+            self.preview.show_unreadable(item[1])
+
+    def _on_tree_double_click(self) -> None:
+        path = self._selected_photo_path()
+        if path:
+            self._open_path(path)
 
 
     @staticmethod

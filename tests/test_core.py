@@ -380,3 +380,53 @@ def test_cli_accepts_several_sources(tmp_path, capsys):
     assert capsys.readouterr().out.strip().endswith("2 photos in 1 places")
     with pytest.raises(SystemExit):
         main([str(tmp_path / "nope.jpg"), str(tmp_path / "out"), "--dry-run"])
+
+
+# ---------- previews ----------
+
+from placesorter.thumbnails import ThumbnailCache, ThumbnailLoader, make_thumbnail
+
+
+def test_thumbnail_fits_box_and_is_upright(tmp_path):
+    exif = Image.Exif()
+    exif[274] = 6  # stored sideways
+    Image.new("RGB", (400, 100), (200, 30, 30)).save(tmp_path / "side.jpg", exif=exif)
+    t = make_thumbnail(tmp_path / "side.jpg", 80)
+    assert t.size == (20, 80)  # turned upright, longest side 80
+    Image.new("P", (50, 25)).save(tmp_path / "pal.png")
+    assert make_thumbnail(tmp_path / "pal.png", 80).mode == "RGB"
+
+
+def test_thumbnail_cache_drops_oldest():
+    c = ThumbnailCache(capacity=2)
+    img = Image.new("RGB", (1, 1))
+    c.put(("a", 1), img); c.put(("b", 1), img)
+    c.get(("a", 1))            # a is now the most recent
+    c.put(("c", 1), img)
+    assert c.get(("b", 1)) is None and c.get(("a", 1)) is not None and len(c) == 2
+
+
+def test_thumbnail_loader_background_and_bad_file(tmp_path):
+    good = make_photo(tmp_path / "g.jpg")
+    bad = tmp_path / "bad.jpg"
+    bad.write_bytes(b"nope")
+    loader = ThumbnailLoader()
+    ticket = loader.request([(good, 40), (bad, 40)])
+    got = {}
+    for _ in range(2):
+        t, path, size, img = loader.results.get(timeout=10)
+        assert t == ticket
+        got[path.name] = img
+    assert got["g.jpg"].size == (16, 12) and got["bad.jpg"] is None  # never enlarged; bad -> None
+    assert loader.cached(good, 40) is not None
+
+
+def test_photo_details_text():
+    from placesorter.gui import photo_details
+    p = Photo(path=Path("/x/IMG_9.jpg"), location=GeoPoint(41.0, -87.5), camera="Apple iPhone 15",
+              taken_at=datetime(2026, 6, 2, 14, 5), file_type="JPEG", width=4000, height=3000)
+    text = photo_details(p, None, Placement.GPS)
+    assert "Taken:  2026-06-02 14:05" in text and "41.00000, -87.50000" in text
+    assert "4000 × 3000 (12.0 MP)" in text and "its own GPS position" in text
+    q = Photo(path=Path("/x/shot.png"), modified_at=datetime(2025, 1, 5, 9, 0))
+    assert "unknown (file date 2025-01-05 09:00)" in photo_details(q) and "no GPS" in photo_details(q)

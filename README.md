@@ -16,6 +16,9 @@ distance between where photos were taken.
   with the GPS photo taken closest in time, within a window you choose
   (30 minutes by default). Anything left goes to a `No GPS location` folder.
 - Shows a preview first. Moving the distance slider regroups instantly.
+- Click a photo in the preview to see it large with its date, location,
+  camera and size; click a folder to see thumbnails of what will go in it.
+  Double-click a photo (or press **Open photo**) to open it.
 - Copies (default) or moves files. Never overwrites: name clashes become
   `IMG_0001 (2).jpg`. `.xmp` / `.aae` sidecar files travel with their photo.
 - Writes `photo_locations.csv` (every photo, its folder, coordinates, time and
@@ -86,6 +89,7 @@ py -m venv .venv
 | `placesorter/sorting.py` | `SortBy`, `DateKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `KeyGrouper` | group by date, camera, type, orientation or size |
 | `placesorter/organizer.py` | `FileOrganizer` | copy/move files, write CSV + GeoJSON |
 | `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the UI and CLI |
-| `placesorter/gui.py` | `PlaceSorterApp` | the Tkinter window |
+| `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache` | preview images, made in the background |
+| `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel` | the Tkinter window |
 
 Tests: `.venv/bin/pip install pytest && .venv/bin/python -m pytest -q tests`
