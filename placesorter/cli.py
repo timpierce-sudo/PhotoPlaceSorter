@@ -1,4 +1,4 @@
-"""Command-line use:  python -m placesorter.cli SOURCE OUTPUT [--sort-by date] [--radius 100] [--move]"""
+"""Command-line use:  python -m placesorter.cli SOURCE [SOURCE ...] OUTPUT [--sort-by date] [--move]"""
 from __future__ import annotations
 
 import argparse
@@ -12,7 +12,8 @@ from .sorting import DATE_GRANULARITIES, SortBy
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Group photos into folders by place, date, camera and more (offline).")
-    ap.add_argument("source", type=Path, help="folder with photos")
+    ap.add_argument("sources", type=Path, nargs="+", metavar="SOURCE",
+                    help="folders and/or individual photo files to sort")
     ap.add_argument("output", type=Path, help="folder to create the place folders in")
     ap.add_argument("--sort-by", choices=[s.value for s in SortBy], default="place",
                     help="what to make folders by (default place = GPS distance)")
@@ -28,15 +29,16 @@ def main(argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true", help="only show the plan")
     a = ap.parse_args(argv)
 
-    if not a.source.is_dir():
-        ap.error(f"not a folder: {a.source}")
+    missing = [str(s) for s in a.sources if not s.exists()]
+    if missing:
+        ap.error("not found: " + ", ".join(missing))
     settings = SortSettings(radius_m=a.radius, match_no_gps_by_time=not a.no_time_match,
                             time_window_min=a.time_window, recursive=not a.no_subfolders,
                             mode=TransferMode.MOVE if a.move else TransferMode.COPY,
                             sort_by=SortBy(a.sort_by), date_granularity=a.date_by,
                             use_file_date=not a.no_file_date)
     session = PhotoSortSession()
-    session.scan(a.source, settings, exclude=a.output)
+    session.scan(a.sources, settings, exclude=a.output)
     plan = session.build_plan(settings)
     for g in plan.groups:
         print(f"{g.folder_name()}  ({len(g.photos)} photos)")

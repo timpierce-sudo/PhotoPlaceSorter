@@ -346,3 +346,37 @@ def test_cli_sort_by_camera(tmp_path, capsys):
     assert main([str(src), str(tmp_path / "out"), "--sort-by", "camera", "--dry-run"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert lines[0].startswith("TestCam X1") and lines[1].startswith("Unknown camera")
+
+
+# ---------- choosing files as well as folders ----------
+
+def test_scanner_accepts_files_and_folders_without_duplicates(tmp_path):
+    (tmp_path / "trip").mkdir()
+    a = make_photo(tmp_path / "trip" / "a.jpg")
+    make_photo(tmp_path / "trip" / "b.jpg")
+    c = make_photo(tmp_path / "c.jpg")
+    (tmp_path / "notes.txt").write_text("hi")
+    s = PhotoScanner()
+    got = s.find_in([tmp_path / "trip", c, a, tmp_path / "notes.txt", tmp_path / "missing.jpg"])
+    assert sorted(p.name for p in got) == ["a.jpg", "b.jpg", "c.jpg"]  # a.jpg only once
+    assert [p.name for p in s.find_in(c)] == ["c.jpg"]                # a single file
+
+
+def test_session_sorts_chosen_files_only(tmp_path):
+    src, out = _library(tmp_path), tmp_path / "out"
+    picked = [src / "IMG_1.jpg", src / "IMG_3.jpg"]
+    s = PhotoSortSession()
+    s.scan(picked, SortSettings())
+    assert sorted(p.name for p in s.photos) == ["IMG_1.jpg", "IMG_3.jpg"]
+    result = s.apply(out, SortSettings())
+    assert result.copied == 2
+    assert sorted(p.name for p in out.rglob("*.jpg")) == ["IMG_1.jpg", "IMG_3.jpg"]
+
+
+def test_cli_accepts_several_sources(tmp_path, capsys):
+    from placesorter.cli import main
+    src = _library(tmp_path)
+    assert main([str(src / "IMG_1.jpg"), str(src / "card2"), str(tmp_path / "out"), "--dry-run"]) == 0
+    assert capsys.readouterr().out.strip().endswith("2 photos in 1 places")
+    with pytest.raises(SystemExit):
+        main([str(tmp_path / "nope.jpg"), str(tmp_path / "out"), "--dry-run"])

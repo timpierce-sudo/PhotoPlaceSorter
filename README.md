@@ -7,6 +7,8 @@ distance between where photos were taken.
 ## What it does
 
 - Reads GPS and capture time from JPEG, HEIC (iPhone), PNG, TIFF and WebP files.
+- Sort a whole folder (**Choose folder…**) or just the photos you pick
+  (**Choose files…**, hold ⌘ or Shift to select several).
 - Puts photos taken within a chosen distance of each other into the same group.
   A chain of nearby photos stays together, so walking around a property or a
   site keeps it as one place.
@@ -54,10 +56,12 @@ python3 -m venv .venv
 .venv/bin/python run.py
 ```
 
-Command line, without the window:
+Command line, without the window. Give one or more folders and/or photo
+files, then the output folder last:
 
 ```bash
 .venv/bin/python -m placesorter.cli "~/Pictures/Site visit" "~/Pictures/Sorted" --radius 50 --dry-run
+.venv/bin/python -m placesorter.cli ~/Pictures/IMG_0012.HEIC ~/Pictures/IMG_0013.HEIC ~/Desktop/More "~/Pictures/Sorted"
 ```
 
 ## Build a double-clickable app

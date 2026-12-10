@@ -9,9 +9,10 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Callable, Optional
+from typing import Callable, List, Optional, Tuple
 
 from . import APP_NAME, __version__
+from .exif_reader import IMAGE_EXTENSIONS
 from .models import Placement, SortPlan
 from .organizer import SortResult, TransferMode
 from .service import PhotoSortSession, SortSettings
@@ -68,8 +69,10 @@ class PlaceSorterApp:
         self.root = root
         self.session = PhotoSortSession()
         self.task = BackgroundTask(root)
-        self._scanned_source: Optional[Path] = None
+        self._scanned_source: Optional[Tuple[Path, ...]] = None
         self._scanned_recursive: Optional[bool] = None
+        self._chosen_files: List[Path] = []  # set by "Choose files…"
+        self._files_label = ""               # what the entry shows for those files
 
         root.title(APP_NAME)
         root.geometry("1040x700")
@@ -135,7 +138,10 @@ class PlaceSorterApp:
         # Step 1: folders
         folders = ttk.LabelFrame(outer, text="1. Folders", padding=10)
         folders.pack(fill=tk.X)
-        self._folder_row(folders, 0, "Photos to sort:", self.source_var, self._choose_source)
+        self._folder_row(folders, 0, "Photos to sort:", self.source_var, self._choose_source,
+                         button_text="Choose folder…")
+        ttk.Button(folders, text="Choose files…", command=self._choose_files).grid(
+            row=0, column=3, padx=(4, 0), pady=2)
         self._folder_row(folders, 1, "Save sorted folders in:", self.output_var, self._choose_output)
         ttk.Checkbutton(folders, text="Include subfolders", variable=self.recursive_var).grid(
             row=2, column=1, sticky="w", pady=(4, 0))
@@ -239,20 +245,49 @@ class PlaceSorterApp:
         ttk.Label(bottom, textvariable=self.status_var).pack(side=tk.LEFT)
         ttk.Label(bottom, text=f"v{__version__} · works offline", style="Hint.TLabel").pack(side=tk.RIGHT, padx=10)
 
-    def _folder_row(self, parent, row, label, var, command) -> None:
+    def _folder_row(self, parent, row, label, var, command, button_text="Choose…") -> None:
         ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=2)
         ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="ew", padx=8, pady=2)
-        ttk.Button(parent, text="Choose…", command=command).grid(row=row, column=2, pady=2)
+        ttk.Button(parent, text=button_text, command=command).grid(row=row, column=2, pady=2, sticky="ew")
 
     # ---------- events ----------
 
     def _choose_source(self) -> None:
         d = filedialog.askdirectory(title="Choose the folder with your photos")
         if d:
+            self._chosen_files, self._files_label = [], ""
             self.source_var.set(d)
             if not self.output_var.get():
-                self.output_var.set(str(Path(d).parent / f"{Path(d).name} - sorted by place"))
+                self.output_var.set(str(Path(d).parent / f"{Path(d).name} - sorted"))
             self._scan()
+
+    def _choose_files(self) -> None:
+        patterns = " ".join(f"*{e} *{e.upper()}" for e in sorted(IMAGE_EXTENSIONS))
+        picked = filedialog.askopenfilenames(
+            title="Choose photos to sort (hold ⌘ or Shift to pick several)",
+            filetypes=[("Photos", patterns), ("All files", "*")])
+        if not picked:
+            return
+        self._chosen_files = [Path(f) for f in picked]
+        self._files_label = self._describe_files(self._chosen_files)
+        self.source_var.set(self._files_label)
+        if not self.output_var.get():
+            first_dir = self._chosen_files[0].parent
+            self.output_var.set(str(first_dir.parent / f"{first_dir.name} - sorted"))
+        self._scan()
+
+    @staticmethod
+    def _describe_files(files: List[Path]) -> str:
+        folders = {f.parent for f in files}
+        where = str(next(iter(folders))) if len(folders) == 1 else f"{len(folders)} folders"
+        return f"{len(files)} photo{'s' if len(files) != 1 else ''} chosen from {where}"
+
+    def _sources(self) -> List[Path]:
+        """The chosen files, or the folder (or file) typed in the box."""
+        text = self.source_var.get().strip()
+        if self._chosen_files and text == self._files_label:
+            return list(self._chosen_files)
+        return [Path(text).expanduser()] if text else []
 
     def _choose_output(self) -> None:
         d = filedialog.askdirectory(title="Choose where to create the place folders")
@@ -302,17 +337,18 @@ class PlaceSorterApp:
             self._show_plan(self.session.build_plan(self.settings()))
 
     def _scan(self) -> None:
-        src = Path(self.source_var.get().strip()).expanduser()
-        if not src.is_dir():
-            messagebox.showwarning(APP_NAME, "Choose the folder that contains your photos first.")
+        sources = self._sources()
+        if not sources or not all(s.exists() for s in sources):
+            messagebox.showwarning(APP_NAME, "Choose a folder of photos, or some photo files, first.")
             return
+        src = tuple(sources)
         settings = self.settings()
         out = self.output_var.get().strip()
         exclude = Path(out).expanduser() if out else None
         self.status_var.set("Reading photo locations…")
 
         def work(progress, cancelled):
-            photos = self.session.scan(src, settings, exclude, progress, cancelled)
+            photos = self.session.scan(list(src), settings, exclude, progress, cancelled)
             return None if cancelled() else photos
 
         def done(photos, error):
@@ -328,7 +364,7 @@ class PlaceSorterApp:
             self._scanned_source, self._scanned_recursive = src, settings.recursive
             if not photos:
                 self.tree.delete(*self.tree.get_children())
-                self.status_var.set("No photos found in that folder.")
+                self.status_var.set("No photos found there.")
                 return
             self._show_plan(self.session.build_plan(self.settings()))
 
@@ -340,7 +376,7 @@ class PlaceSorterApp:
         if not out:
             messagebox.showwarning(APP_NAME, "Choose where the sorted folders should go.")
             return
-        src = Path(self.source_var.get().strip()).expanduser()
+        src = tuple(self._sources())
         if self._scanned_source != src or self._scanned_recursive != self.recursive_var.get():
             self._scan()  # folder changed since preview: preview first
             return

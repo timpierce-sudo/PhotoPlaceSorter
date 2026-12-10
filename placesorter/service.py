@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
-from typing import Callable, List, Optional
+from typing import Callable, List, Optional, Sequence, Union
 
 from .clustering import DistanceClusterer, KeepSeparatePolicy, PhotoGrouper, TimeMatchPolicy
 from .exif_reader import PhotoScanner
@@ -32,15 +32,19 @@ class SortSettings:
 class PhotoSortSession:
     def __init__(self, scanner: Optional[PhotoScanner] = None) -> None:
         self.scanner = scanner or PhotoScanner()
-        self.source: Optional[Path] = None
+        self.sources: List[Path] = []
         self.photos: List[Photo] = []
         self.plan: Optional[SortPlan] = None
 
-    def scan(self, source: Path, settings: SortSettings, exclude: Optional[Path] = None,
+    def scan(self, sources: Union[Path, Sequence[Path]], settings: SortSettings,
+             exclude: Optional[Path] = None,
              progress: Optional[Callable[[int, int], None]] = None,
              cancelled: Optional[Callable[[], bool]] = None) -> List[Photo]:
-        self.source = Path(source)
-        self.photos = list(self.scanner.scan(self.source, settings.recursive, exclude,
+        """Read photos from a folder, a file, or any list of folders and files."""
+        if isinstance(sources, (str, Path)):
+            sources = [sources]
+        self.sources = [Path(s) for s in sources]
+        self.photos = list(self.scanner.scan(self.sources, settings.recursive, exclude,
                                              progress, cancelled))
         self.plan = None
         return self.photos
