@@ -91,5 +91,6 @@ py -m venv .venv
 | `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the UI and CLI |
 | `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache` | preview images, made in the background |
 | `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel` | the Tkinter window |
+| `placesorter/theme.py` | `apply`, `card` | the light look: colours, fonts, drawn checkboxes and slider |
 
 Tests: `.venv/bin/pip install pytest && .venv/bin/python -m pytest -q tests`

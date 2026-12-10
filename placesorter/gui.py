@@ -9,10 +9,10 @@ import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from tkinter import font as tkfont
 from typing import Callable, Dict, List, Optional, Tuple
 
 from . import APP_NAME, __version__
+from . import theme
 from .exif_reader import IMAGE_EXTENSIONS
 from .models import Photo, PhotoGroup, Placement, SortPlan
 from .organizer import SortResult, TransferMode
@@ -81,9 +81,9 @@ PLACEMENT_TEXT = {
 }
 
 
-def photo_details(photo: Photo, group: Optional[PhotoGroup] = None,
-                  how: Optional[Placement] = None) -> str:
-    """The facts shown under a photo's preview, one per line."""
+def photo_detail_rows(photo: Photo, group: Optional[PhotoGroup] = None,
+                      how: Optional[Placement] = None) -> List[Tuple[str, str]]:
+    """(label, value) facts shown under a photo's preview."""
     if photo.taken_at:
         taken = photo.taken_at.strftime("%Y-%m-%d %H:%M")
     elif photo.modified_at:
@@ -93,98 +93,205 @@ def photo_details(photo: Photo, group: Optional[PhotoGroup] = None,
     size = ""
     if photo.width and photo.height:
         size = f"{photo.width} × {photo.height} ({photo.width * photo.height / 1e6:.1f} MP)"
-    lines = [
+    rows = [
         ("Taken", taken),
         ("Location", str(photo.location) if photo.location else "no GPS"),
         ("Camera", photo.camera or "unknown"),
         ("File", " · ".join(b for b in (photo.file_type, size) if b) or "unknown"),
     ]
     if group is not None:
-        lines.append(("Folder", group.folder_name()))
+        rows.append(("Folder", group.folder_name()))
     if how is not None:
-        lines.append(("Placed by", PLACEMENT_TEXT[how]))
-    lines.append(("Path", str(photo.path)))
-    return "\n".join(f"{k}:  {v}" for k, v in lines)
+        rows.append(("Placed by", PLACEMENT_TEXT[how]))
+    rows.append(("Path", str(photo.path)))
+    return rows
+
+
+def photo_details(photo: Photo, group: Optional[PhotoGroup] = None,
+                  how: Optional[Placement] = None) -> str:
+    """The same facts as one block of text."""
+    return "\n".join(f"{k}:  {v}" for k, v in photo_detail_rows(photo, group, how))
+
+
+def split_folder_name(name: str) -> Tuple[str, str]:
+    """'Place 01 - 2026-06-02 - 41.88, -87.62' -> ('Place 01', '2026-06-02\n41.88, -87.62')."""
+    head, sep, rest = name.partition(" - ")
+    return (head, rest.replace(" - ", "\n")) if sep else (name, "")
 
 
 class PreviewPanel(ttk.Frame):
     """Right-hand panel: a large preview of one photo, or thumbnails of a folder."""
 
-    BIG = 300          # px, longest side of a single-photo preview
+    BIG = 280          # px, longest side of a single-photo preview
     THUMB = 88         # px, folder thumbnails
     COLUMNS = 3
     MAX_THUMBS = 12
+    TEXT_WIDTH = 310   # px, where long text wraps
+    WIDTH = 384        # px, starting width of the panel (its card included)
 
-    def __init__(self, parent, on_pick: Callable[[Path], None], on_open: Callable[[Path], None]) -> None:
-        super().__init__(parent, padding=(12, 4, 4, 4))
+    def __init__(self, parent, fonts: "theme.Fonts", on_pick: Callable[[Path], None],
+                 on_open: Callable[[Path], None]) -> None:
+        super().__init__(parent)
+        self.fonts = fonts
         self.on_pick, self.on_open = on_pick, on_open
         self.loader = ThumbnailLoader() if ImageTk else None
         self._ticket = 0
-        self._targets: Dict[Tuple[str, int], ttk.Label] = {}
+        self._targets: Dict[Tuple[str, int], tk.Label] = {}
         self._refs: List[object] = []      # Tk images must stay referenced
         self._current: Optional[Path] = None
 
-        title_font = tkfont.nametofont("TkDefaultFont").copy()
-        title_font.configure(weight="bold", size=title_font.actual("size") + 2)
-        self.title = ttk.Label(self, font=title_font, wraplength=self.BIG)
+        # Everything sits on a scrollable canvas, so tall content never gets cut off.
+        self.canvas = tk.Canvas(self, background=theme.CARD, highlightthickness=0, bd=0)
+        self.scrollbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self._scrolled)
+        self.canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        self.body = ttk.Frame(self.canvas)
+        self._body_id = self.canvas.create_window(0, 0, window=self.body, anchor="nw")
+        self.body.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._body_id, width=e.width))
+        self.bind("<Enter>", lambda _e: self._wheel(True))
+        self.bind("<Leave>", lambda _e: self._wheel(False))
+
+        self.eyebrow = ttk.Label(self.body, style="Key.TLabel")
+        self.eyebrow.pack(anchor="w")
+        self.title = ttk.Label(self.body, style="Section.TLabel", wraplength=self.TEXT_WIDTH)
         self.title.pack(anchor="w")
-        self.subtitle = ttk.Label(self, style="Hint.TLabel", wraplength=self.BIG)
-        self.subtitle.pack(anchor="w", pady=(0, 8))
-        self.image = ttk.Label(self, anchor="center")
-        self.grid_box = ttk.Frame(self)
-        self.details = ttk.Label(self, justify=tk.LEFT, wraplength=self.BIG)
-        self.open_btn = ttk.Button(self, text="Open photo", command=self._open_current)
+        self.subtitle = ttk.Label(self.body, style="Hint.TLabel", wraplength=self.TEXT_WIDTH, justify=tk.LEFT)
+        self.subtitle.pack(anchor="w", pady=(2, 12))
+
+        box = self.BIG + 16
+        self.image_box = tk.Frame(self.body, width=box, height=box, background=theme.TILE)
+        self.image_box.pack_propagate(False)
+        self.image = tk.Label(self.image_box, background=theme.TILE, foreground=theme.MUTED,
+                              font=fonts.small, text="")
+        self.image.pack(expand=True)
+        self.grid_box = ttk.Frame(self.body)
+        self.details = ttk.Frame(self.body)
+        self.details.columnconfigure(1, weight=1)
+        self.open_btn = ttk.Button(self.body, text="Open photo", command=self._open_current)
+        self.empty = tk.Canvas(self.body, width=box, height=120, background=theme.CARD,
+                               highlightthickness=0, bd=0)
+        self._draw_empty_icon()
         self.show_nothing()
         self.after(60, self._poll)
 
     # ---- what to show ----
 
-    def show_nothing(self, text: str = "Click a photo to preview it, or a folder to see what's inside.") -> None:
+    def show_nothing(self, text: str = "Click a photo to see it here, or click a folder "
+                                       "to see thumbnails of what will go in it.") -> None:
         self._reset()
-        self.title.configure(text="Preview")
+        self.eyebrow.configure(text="PREVIEW")
+        self.title.configure(text="Nothing selected")
         self.subtitle.configure(text=text)
+        self.empty.pack(anchor="w")
 
     def show_photo(self, photo: Photo, group: Optional[PhotoGroup], how: Optional[Placement]) -> None:
         self._reset()
         self._current = photo.path
+        self.eyebrow.configure(text="PHOTO")
         self.title.configure(text=photo.name)
-        self.subtitle.configure(text="")
-        self.image.configure(text="Loading preview…", image="", width=0)
-        self.image.pack(anchor="center", pady=(0, 10))
-        self.details.configure(text=photo_details(photo, group, how))
+        self.subtitle.configure(text=f"Goes to: {group.folder_name()}" if group else "")
+        self.image.configure(text="Loading preview…", image="")
+        self.image_box.pack(anchor="w", pady=(0, 12))
+        self._fill_details(photo_detail_rows(photo, None, how))
         self.details.pack(anchor="w", fill=tk.X)
-        self.open_btn.pack(anchor="w", pady=(10, 0))
+        self.open_btn.pack(anchor="w", pady=(12, 0))
         self._load([(photo.path, self.BIG, self.image)])
 
     def show_group(self, group: PhotoGroup) -> None:
         self._reset()
         n = len(group.photos)
-        self.title.configure(text=group.folder_name())
-        self.subtitle.configure(text=f"{n} photo{'s' if n != 1 else ''} · {group.date_label()}"
-                                     + ("  ·  click one to see it" if n else ""))
+        head, rest = split_folder_name(group.folder_name())
+        self.eyebrow.configure(text="FOLDER")
+        self.title.configure(text=head)
+        bits = [f"{n} photo{'s' if n != 1 else ''}"]
+        if rest:
+            bits.append(rest)
+        elif group.first_taken:
+            bits.append(group.date_label())
+        self.subtitle.configure(text="\n".join(bits) + ("\n\nClick a thumbnail to see it larger." if n else ""))
         self.grid_box.pack(anchor="w")
         wanted = []
+        cell_size = self.THUMB + 8
         for i, p in enumerate(group.photos[:self.MAX_THUMBS]):
-            cell = ttk.Label(self.grid_box, text="…", anchor="center", cursor="hand2")
-            cell.grid(row=i // self.COLUMNS, column=i % self.COLUMNS, padx=3, pady=3)
-            cell.bind("<Button-1>", lambda _e, path=p.path: self.on_pick(path))
-            wanted.append((p.path, self.THUMB, cell))
+            cell = tk.Frame(self.grid_box, width=cell_size, height=cell_size, background=theme.TILE,
+                            cursor="hand2")
+            cell.pack_propagate(False)
+            cell.grid(row=i // self.COLUMNS, column=i % self.COLUMNS, padx=(0, 6), pady=(0, 6))
+            label = tk.Label(cell, background=theme.TILE, foreground=theme.MUTED, text="…",
+                             font=self.fonts.small, cursor="hand2")
+            label.pack(expand=True)
+            for w in (cell, label):
+                w.bind("<Button-1>", lambda _e, path=p.path: self.on_pick(path))
+                w.bind("<Enter>", lambda _e, c=cell, l=label: self._hover(c, l, True))
+                w.bind("<Leave>", lambda _e, c=cell, l=label: self._hover(c, l, False))
+            wanted.append((p.path, self.THUMB, label))
         if n > self.MAX_THUMBS:
-            ttk.Label(self.grid_box, text=f"and {n - self.MAX_THUMBS} more…", style="Hint.TLabel").grid(
-                row=self.MAX_THUMBS // self.COLUMNS + 1, column=0, columnspan=self.COLUMNS, sticky="w", pady=(4, 0))
+            ttk.Label(self.grid_box, text=f"and {n - self.MAX_THUMBS} more", style="Hint.TLabel").grid(
+                row=self.MAX_THUMBS // self.COLUMNS + 1, column=0, columnspan=self.COLUMNS,
+                sticky="w", pady=(2, 0))
         self._load(wanted)
 
     def show_unreadable(self, photo: Photo) -> None:
         self._reset()
+        self.eyebrow.configure(text="SKIPPED")
         self.title.configure(text=photo.name)
         self.subtitle.configure(text="This file could not be read, so it won't be sorted.")
-        self.details.configure(text=f"Error:  {photo.error}\nPath:  {photo.path}")
+        self._fill_details([("Error", photo.error or "unknown"), ("Path", str(photo.path))])
         self.details.pack(anchor="w", fill=tk.X)
 
     # ---- internals ----
 
+    def _fill_details(self, rows: List[Tuple[str, str]]) -> None:
+        for child in self.details.winfo_children():
+            child.destroy()
+        for r, (key, value) in enumerate(rows):
+            ttk.Label(self.details, text=key, style="Key.TLabel").grid(
+                row=r, column=0, sticky="nw", padx=(0, 12), pady=2)
+            ttk.Label(self.details, text=value, wraplength=self.TEXT_WIDTH - 90, justify=tk.LEFT).grid(
+                row=r, column=1, sticky="nw", pady=2)
+
+    def _hover(self, cell: tk.Frame, label: tk.Label, on: bool) -> None:
+        colour = theme.SELECT if on else theme.TILE
+        cell.configure(background=colour)
+        label.configure(background=colour)
+
+    def _draw_empty_icon(self) -> None:
+        c, x, y = self.empty, 2, 8
+        c.create_rectangle(x, y, x + 120, y + 92, fill=theme.TILE, outline=theme.BORDER, width=2)
+        c.create_polygon(x + 10, y + 80, x + 48, y + 38, x + 72, y + 62, x + 86, y + 50, x + 110, y + 80,
+                         fill="#c9d6ea", outline="")
+        c.create_oval(x + 80, y + 14, x + 100, y + 34, fill="#f6d488", outline="")
+
+    def _scrolled(self, first, last) -> None:
+        if float(first) <= 0.0 and float(last) >= 1.0:
+            self.scrollbar.pack_forget()
+        elif not self.scrollbar.winfo_ismapped():
+            self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y, before=self.canvas)
+        self.scrollbar.set(first, last)
+
+    def _wheel(self, on: bool) -> None:
+        """Scroll with the mouse wheel / trackpad while the pointer is over the panel."""
+        if on:
+            self.bind_all("<MouseWheel>", self._on_wheel)
+            self.bind_all("<Button-4>", lambda _e: self.canvas.yview_scroll(-1, "units"))
+            self.bind_all("<Button-5>", lambda _e: self.canvas.yview_scroll(1, "units"))
+        else:
+            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                self.unbind_all(seq)
+
+    def _on_wheel(self, event) -> None:
+        if not self.scrollbar.winfo_ismapped():
+            return
+        if sys.platform == "darwin":
+            step = -event.delta
+        else:
+            step = -int(event.delta / 120) or (-1 if event.delta > 0 else 1)
+        self.canvas.yview_scroll(step, "units")
+
     def _reset(self) -> None:
-        for w in (self.image, self.grid_box, self.details, self.open_btn):
+        self.canvas.yview_moveto(0)
+        for w in (self.image_box, self.grid_box, self.details, self.open_btn, self.empty):
             w.pack_forget()
         for child in self.grid_box.winfo_children():
             child.destroy()
@@ -194,7 +301,7 @@ class PreviewPanel(ttk.Frame):
         if self.loader:
             self._ticket = self.loader.request([])  # drop anything still waiting
 
-    def _load(self, wanted: List[Tuple[Path, int, ttk.Label]]) -> None:
+    def _load(self, wanted: List[Tuple[Path, int, tk.Label]]) -> None:
         if not self.loader:
             for _, _, label in wanted:
                 label.configure(text="(preview needs Pillow's Tk support)")
@@ -209,7 +316,7 @@ class PreviewPanel(ttk.Frame):
                 todo.append((path, size))
         self._ticket = self.loader.request(todo)
 
-    def _set_image(self, label: ttk.Label, img) -> None:
+    def _set_image(self, label: tk.Label, img) -> None:
         tk_img = ImageTk.PhotoImage(img)
         self._refs.append(tk_img)
         label.configure(image=tk_img, text="")
@@ -225,7 +332,7 @@ class PreviewPanel(ttk.Frame):
                     if label is None or not label.winfo_exists():
                         continue
                     if img is None:
-                        label.configure(text="No preview available", image="")
+                        label.configure(text="No preview", image="")
                     else:
                         self._set_image(label, img)
             except queue.Empty:
@@ -235,6 +342,16 @@ class PreviewPanel(ttk.Frame):
     def _open_current(self) -> None:
         if self._current:
             self.on_open(self._current)
+
+
+SORT_HINTS = {
+    SortBy.CAMERA: "One folder per camera or phone model. Photos that don't record one "
+                   "(screenshots, edited copies) go to “Unknown camera”.",
+    SortBy.FILE_TYPE: "One folder per file type: JPEG, HEIC, PNG and so on.",
+    SortBy.ORIENTATION: "Landscape, Portrait and Square folders. Photos taken sideways are "
+                        "counted the way they're shown.",
+    SortBy.SIZE: "Folders by resolution, from Small (under 2 MP) to Very large (20+ MP).",
+}
 
 
 class PlaceSorterApp:
@@ -296,139 +413,190 @@ class PlaceSorterApp:
     # ---------- layout ----------
 
     def _build_style(self) -> None:
-        style = ttk.Style(self.root)
-        if sys.platform.startswith("win") and "vista" in style.theme_names():
-            style.theme_use("vista")
-        elif sys.platform != "darwin":
-            style.theme_use("clam")
-        style.configure("Big.TButton", padding=(14, 8))
-        style.configure("Hint.TLabel", foreground="#6e6e73")
-        style.configure("Treeview", rowheight=24)
+        self.fonts = theme.apply(self.root)
 
     def _build_ui(self) -> None:
-        outer = ttk.Frame(self.root, padding=14)
-        outer.pack(fill=tk.BOTH, expand=True)
+        self._build_header()
+        body = ttk.Frame(self.root, style="App.TFrame", padding=(16, 14, 16, 10))
+        body.pack(fill=tk.BOTH, expand=True)
 
-        # Step 1: folders
-        folders = ttk.LabelFrame(outer, text="1. Folders", padding=10)
-        folders.pack(fill=tk.X)
-        self._folder_row(folders, 0, "Photos to sort:", self.source_var, self._choose_source,
-                         button_text="Choose folder…")
-        ttk.Button(folders, text="Choose files…", command=self._choose_files).grid(
-            row=0, column=3, padx=(4, 0), pady=2)
-        self._folder_row(folders, 1, "Save sorted folders in:", self.output_var, self._choose_output)
-        ttk.Checkbutton(folders, text="Include subfolders", variable=self.recursive_var).grid(
-            row=2, column=1, sticky="w", pady=(4, 0))
-        folders.columnconfigure(1, weight=1)
+        steps = ttk.Frame(body, style="App.TFrame")
+        steps.pack(fill=tk.X)
+        steps.columnconfigure(0, weight=5, uniform="steps")
+        steps.columnconfigure(1, weight=6, uniform="steps")
+        self._build_step_photos(steps).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
+        self._build_step_grouping(steps).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
 
-        # Step 2: grouping options
-        opts = ttk.LabelFrame(outer, text="2. How to group", padding=10)
-        opts.pack(fill=tk.X, pady=(10, 0))
-
-        sortrow = ttk.Frame(opts)
-        sortrow.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
-        ttk.Label(sortrow, text="Sort into folders by:").pack(side=tk.LEFT)
-        sort_box = ttk.Combobox(sortrow, textvariable=self.sort_by_var, state="readonly", width=22,
-                                values=[s.label for s in SortBy])
-        sort_box.pack(side=tk.LEFT, padx=6)
-        sort_box.bind("<<ComboboxSelected>>", lambda _e: self._on_sort_by_changed())
-        self.date_opts = ttk.Frame(sortrow)
-        ttk.Label(self.date_opts, text="one folder per").pack(side=tk.LEFT, padx=(8, 4))
-        date_box = ttk.Combobox(self.date_opts, textvariable=self.date_by_var, state="readonly",
-                                width=7, values=list(DATE_GRANULARITIES))
-        date_box.pack(side=tk.LEFT)
-        date_box.bind("<<ComboboxSelected>>", lambda _e: self._on_options_changed())
-        ttk.Checkbutton(self.date_opts, text="Use the file's date when a photo has none",
-                        variable=self.use_file_date_var,
-                        command=self._on_options_changed).pack(side=tk.LEFT, padx=(10, 0))
-
-        # Distance and no-GPS options only apply when sorting by place.
-        self.place_opts = place = ttk.Frame(opts)
-        place.grid(row=1, column=0, columnspan=4, sticky="ew")
-        ttk.Label(place, text="Group photos taken within").grid(row=0, column=0, sticky="w")
-        scale = ttk.Scale(place, from_=0, to=100, variable=self.radius_var, orient=tk.HORIZONTAL)
-        scale.grid(row=0, column=1, sticky="ew", padx=8)
-        ttk.Label(place, textvariable=self.radius_text, width=10).grid(
-            row=0, column=2, sticky="w")
-        presets = ttk.Frame(place)
-        presets.grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 6))
-        ttk.Label(presets, text="Presets:").pack(side=tk.LEFT, padx=(0, 6))
-        for label, metres in DISTANCE_PRESETS:
-            ttk.Button(presets, text=label.split(" (")[0],
-                       command=lambda m=metres: self._set_radius_m(m)).pack(side=tk.LEFT, padx=(0, 4))
-        ttk.Label(place, text="of each other", style="Hint.TLabel").grid(row=0, column=3, sticky="w")
-
-        nogps = ttk.Frame(place)
-        nogps.grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        ttk.Checkbutton(nogps, text="Photos without GPS: put them with the photo taken closest in time, within",
-                        variable=self.time_match_var, command=self._on_options_changed).pack(side=tk.LEFT)
-        spin = ttk.Spinbox(nogps, from_=1, to=720, width=5, textvariable=self.time_window_var,
-                           command=self._on_options_changed)
-        spin.pack(side=tk.LEFT, padx=4)
-        spin.bind("<FocusOut>", lambda _e: self._on_options_changed())
-        spin.bind("<Return>", lambda _e: self._on_options_changed())
-        ttk.Label(nogps, text="minutes. Others go to “No GPS location”.").pack(side=tk.LEFT)
-        place.columnconfigure(1, weight=1)
-
-        mode = ttk.Frame(opts)
-        mode.grid(row=2, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        ttk.Label(mode, text="Files:").pack(side=tk.LEFT)
-        ttk.Radiobutton(mode, text="Copy (originals stay where they are)", value="copy",
-                        variable=self.mode_var).pack(side=tk.LEFT, padx=6)
-        ttk.Radiobutton(mode, text="Move", value="move", variable=self.mode_var).pack(side=tk.LEFT)
-        opts.columnconfigure(1, weight=1)
-
-        # Step 3: preview + actions
-        actions = ttk.Frame(outer)
-        actions.pack(fill=tk.X, pady=(12, 6))
-        self.scan_btn = ttk.Button(actions, text="Preview groups", style="Big.TButton", command=self._scan)
-        self.scan_btn.pack(side=tk.LEFT)
-        self.sort_btn = ttk.Button(actions, text="Sort photos into folders", style="Big.TButton",
+        actions = ttk.Frame(body, style="App.TFrame")
+        actions.pack(fill=tk.X, pady=(14, 10))
+        self.sort_btn = ttk.Button(actions, text="Sort photos into folders", style="Accent.TButton",
                                    command=self._sort)
-        self.sort_btn.pack(side=tk.LEFT, padx=8)
-        self.cancel_btn = ttk.Button(actions, text="Cancel", command=self.task.cancel)
-        self.cancel_btn.pack(side=tk.LEFT)
-        self.open_btn = ttk.Button(actions, text="Open output folder", command=self._open_output)
+        self.sort_btn.pack(side=tk.LEFT)
+        self.scan_btn = ttk.Button(actions, text="Refresh preview", style="App.TButton", command=self._scan)
+        self.scan_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.cancel_btn = ttk.Button(actions, text="Cancel", style="App.TButton", command=self.task.cancel)
+        self.cancel_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.open_btn = ttk.Button(actions, text="Open output folder", style="App.TButton",
+                                   command=self._open_output)
         self.open_btn.pack(side=tk.RIGHT)
 
-        panes = ttk.PanedWindow(outer, orient=tk.HORIZONTAL)
+        panes = ttk.PanedWindow(body, orient=tk.HORIZONTAL)
         panes.pack(fill=tk.BOTH, expand=True)
-        tree_frame = ttk.Frame(panes)
-        self.preview = PreviewPanel(panes, on_pick=self._select_photo, on_open=self._open_path)
-        panes.add(tree_frame, weight=3)
-        panes.add(self.preview, weight=1)
+        list_card, list_inner = theme.card(panes, padding=0)
+        preview_card, preview_inner = theme.card(panes, padding=16)
+        self.preview = PreviewPanel(preview_inner, self.fonts, on_pick=self._select_photo,
+                                    on_open=self._open_path)
+        self.preview.pack(fill=tk.BOTH, expand=True)
+        panes.add(list_card, weight=3)
+        panes.add(preview_card, weight=1)
+        # Start the preview at a width that fits its photo and three thumbnails across.
+        def place_divider(tries: int = 0) -> None:
+            width = panes.winfo_width()
+            if width < 600 and tries < 40:  # window not laid out yet
+                self.root.after(50, place_divider, tries + 1)
+            else:
+                panes.sashpos(0, max(400, width - PreviewPanel.WIDTH))
+        self.root.after(50, place_divider)
+        self._build_list(list_inner)
+
+        bottom = ttk.Frame(body, style="App.TFrame")
+        bottom.pack(fill=tk.X, pady=(10, 0))
+        ttk.Label(bottom, textvariable=self.status_var, style="App.TLabel").pack(side=tk.LEFT)
+        self.progress = ttk.Progressbar(bottom, mode="determinate", length=200)  # shown while working
+
+    def _build_header(self) -> None:
+        header = ttk.Frame(self.root, padding=(18, 12, 18, 12))
+        header.pack(fill=tk.X)
+        logo = tk.Canvas(header, width=40, height=40, background=theme.CARD, highlightthickness=0, bd=0)
+        logo.create_oval(2, 2, 38, 38, fill=theme.ACCENT, outline="")
+        logo.create_polygon(20, 31, 12, 18, 14, 12, 20, 9, 26, 12, 28, 18, fill="#ffffff", outline="",
+                            smooth=True)
+        logo.create_oval(16, 13, 24, 21, fill=theme.ACCENT, outline="")
+        logo.pack(side=tk.LEFT, padx=(0, 12))
+        words = ttk.Frame(header)
+        words.pack(side=tk.LEFT)
+        ttk.Label(words, text=APP_NAME, style="Title.TLabel").pack(anchor="w")
+        ttk.Label(words, text="Sort photos into folders by place, date, camera and more. "
+                              "Everything stays on your computer.", style="Hint.TLabel").pack(anchor="w")
+        ttk.Label(header, text=f"v{__version__}  ·  works offline", style="Hint.TLabel").pack(side=tk.RIGHT)
+        tk.Frame(self.root, height=1, background=theme.BORDER).pack(fill=tk.X)
+
+    def _build_step_photos(self, parent) -> tk.Frame:
+        outer, box = theme.card(parent, padding=16)
+        theme.step_heading(box, 1, "Choose photos", self.fonts).grid(row=0, column=0, columnspan=3,
+                                                                      sticky="w", pady=(0, 10))
+        ttk.Label(box, text="Photos to sort", style="Key.TLabel").grid(row=1, column=0, columnspan=3, sticky="w")
+        ttk.Entry(box, textvariable=self.source_var).grid(row=2, column=0, columnspan=3, sticky="ew", pady=(2, 6))
+        pick = ttk.Frame(box)
+        pick.grid(row=3, column=0, columnspan=3, sticky="ew")
+        ttk.Button(pick, text="Choose folder…", command=self._choose_source).pack(side=tk.LEFT)
+        ttk.Button(pick, text="Choose files…", command=self._choose_files).pack(side=tk.LEFT, padx=(6, 0))
+        ttk.Checkbutton(pick, text="Include subfolders", variable=self.recursive_var).pack(side=tk.RIGHT)
+
+        ttk.Label(box, text="Save sorted folders in", style="Key.TLabel").grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        ttk.Entry(box, textvariable=self.output_var).grid(row=5, column=0, columnspan=2, sticky="ew", pady=(2, 0))
+        ttk.Button(box, text="Choose…", command=self._choose_output).grid(row=5, column=2, padx=(6, 0), pady=(2, 0))
+
+        mode = ttk.Frame(box)
+        mode.grid(row=6, column=0, columnspan=3, sticky="w", pady=(12, 0))
+        ttk.Radiobutton(mode, text="Copy (originals stay where they are)", value="copy",
+                        variable=self.mode_var).pack(side=tk.LEFT)
+        ttk.Radiobutton(mode, text="Move", value="move", variable=self.mode_var).pack(side=tk.LEFT, padx=(14, 0))
+        box.columnconfigure(0, weight=1)
+        return outer
+
+    def _build_step_grouping(self, parent) -> tk.Frame:
+        outer, box = theme.card(parent, padding=16)
+        theme.step_heading(box, 2, "How to group", self.fonts).grid(row=0, column=0, sticky="w", pady=(0, 10))
+        sortrow = ttk.Frame(box)
+        sortrow.grid(row=1, column=0, sticky="w")
+        ttk.Label(sortrow, text="Sort into folders by").pack(side=tk.LEFT)
+        sort_box = ttk.Combobox(sortrow, textvariable=self.sort_by_var, state="readonly", width=22,
+                                values=[s.label for s in SortBy])
+        sort_box.pack(side=tk.LEFT, padx=(8, 0))
+        sort_box.bind("<<ComboboxSelected>>", lambda _e: self._on_sort_by_changed())
+
+        # One of these sits under the menu, depending on what we sort by.
+        self.options_cell = cell = ttk.Frame(box)
+        cell.grid(row=2, column=0, sticky="nsew", pady=(12, 0))
+        cell.columnconfigure(0, weight=1)
+
+        self.place_opts = place = ttk.Frame(cell)
+        within = ttk.Frame(place)
+        within.pack(fill=tk.X)
+        ttk.Label(within, text="Group photos taken within").pack(side=tk.LEFT)
+        ttk.Label(within, textvariable=self.radius_text, style="Bold.TLabel", width=7,
+                  anchor="e").pack(side=tk.RIGHT)
+        ttk.Scale(within, from_=0, to=100, variable=self.radius_var, orient=tk.HORIZONTAL).pack(
+            side=tk.LEFT, fill=tk.X, expand=True, padx=10)
+        presets = ttk.Frame(place)
+        presets.pack(fill=tk.X, pady=(8, 0))
+        for label, metres in DISTANCE_PRESETS:
+            ttk.Button(presets, text=label.split(" (")[0].replace("Same ", "").capitalize(),
+                       style="Chip.TButton", command=lambda m=metres: self._set_radius_m(m)).pack(
+                side=tk.LEFT, padx=(0, 6))
+        nogps = ttk.Frame(place)
+        nogps.pack(fill=tk.X, pady=(10, 0))
+        ttk.Checkbutton(nogps, text="Photos without GPS join the photo taken closest in time, within",
+                        variable=self.time_match_var, command=self._on_options_changed).pack(side=tk.LEFT)
+        spin = ttk.Spinbox(nogps, from_=1, to=720, width=4, textvariable=self.time_window_var,
+                           command=self._on_options_changed)
+        spin.pack(side=tk.LEFT, padx=(6, 4))
+        spin.bind("<FocusOut>", lambda _e: self._on_options_changed())
+        spin.bind("<Return>", lambda _e: self._on_options_changed())
+        ttk.Label(nogps, text="min").pack(side=tk.LEFT)
+
+        self.date_opts = date = ttk.Frame(cell)
+        per = ttk.Frame(date)
+        per.pack(fill=tk.X)
+        ttk.Label(per, text="One folder per").pack(side=tk.LEFT)
+        date_box = ttk.Combobox(per, textvariable=self.date_by_var, state="readonly",
+                                width=7, values=list(DATE_GRANULARITIES))
+        date_box.pack(side=tk.LEFT, padx=(8, 0))
+        date_box.bind("<<ComboboxSelected>>", lambda _e: self._on_options_changed())
+        ttk.Checkbutton(date, text="When a photo has no date, use the file's date (marked estimated)",
+                        variable=self.use_file_date_var, command=self._on_options_changed).pack(
+            anchor="w", pady=(10, 0))
+        ttk.Label(date, text="Photos with no date at all go to “Unknown date”.", style="Hint.TLabel").pack(
+            anchor="w", pady=(6, 0))
+
+        self.other_opts = ttk.Label(cell, style="Hint.TLabel", wraplength=480, justify=tk.LEFT)
+
+        box.columnconfigure(0, weight=1)
+        self._show_sort_options()
+        return outer
+
+    def _build_list(self, parent) -> None:
         cols = ("photos", "dates", "center", "spread")
-        self.tree = ttk.Treeview(tree_frame, columns=cols, show="tree headings")
-        self.tree.heading("#0", text="Folder / photo")
+        self.tree = ttk.Treeview(parent, columns=cols, show="tree headings")
+        self.tree.heading("#0", text="Folder / photo", anchor="w")
         self.tree.heading("photos", text="Photos")
-        self.tree.heading("dates", text="Taken")
-        self.tree.heading("center", text="Location")
-        self.tree.heading("spread", text="Spread")
-        self.tree.column("#0", width=300)
-        self.tree.column("photos", width=60, anchor="center")
-        self.tree.column("dates", width=170)
-        self.tree.column("center", width=190)
-        self.tree.column("spread", width=70, anchor="e")
+        self.tree.heading("dates", text="Taken", anchor="w")
+        self.tree.heading("center", text="Location", anchor="w")
+        self.tree.heading("spread", text="Spread", anchor="e")
+        self.tree.column("#0", width=290, minwidth=160, stretch=True)
+        self.tree.column("photos", width=64, minwidth=50, anchor="center", stretch=False)
+        self.tree.column("dates", width=190, minwidth=120, stretch=False)
+        self.tree.column("center", width=210, minwidth=120, stretch=False)
+        self.tree.column("spread", width=66, minwidth=50, anchor="e", stretch=False)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_tree_select())
         self.tree.bind("<Double-1>", lambda _e: self._on_tree_double_click())
-        self.tree.tag_configure("inferred", foreground="#a05a00")
-        self.tree.tag_configure("nogps", foreground="#b00020")
-        ysb = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=ysb.set)
-        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        ysb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tree.tag_configure("group", font=self.fonts.bold)
+        self.tree.tag_configure("stripe", background=theme.STRIPE)
+        self.tree.tag_configure("inferred", foreground=theme.WARN)
+        self.tree.tag_configure("nogps", foreground=theme.BAD)
+        ysb = ttk.Scrollbar(parent, orient=tk.VERTICAL, command=self.tree.yview)
 
-        bottom = ttk.Frame(outer)
-        bottom.pack(fill=tk.X, pady=(8, 0))
-        self.progress = ttk.Progressbar(bottom, mode="determinate", length=220)
-        self.progress.pack(side=tk.RIGHT)
-        ttk.Label(bottom, textvariable=self.status_var).pack(side=tk.LEFT)
-        ttk.Label(bottom, text=f"v{__version__} · works offline", style="Hint.TLabel").pack(side=tk.RIGHT, padx=10)
+        def scrolled(first, last):  # show the scrollbar only when the list is longer than the window
+            if float(first) <= 0.0 and float(last) >= 1.0:
+                ysb.pack_forget()
+            elif not ysb.winfo_ismapped():
+                ysb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 1), pady=1, before=self.tree)
+            ysb.set(first, last)
 
-    def _folder_row(self, parent, row, label, var, command, button_text="Choose…") -> None:
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=2)
-        ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="ew", padx=8, pady=2)
-        ttk.Button(parent, text=button_text, command=command).grid(row=row, column=2, pady=2, sticky="ew")
+        self.tree.configure(yscrollcommand=scrolled)
+        self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=1, pady=1)
 
     # ---------- events ----------
 
@@ -490,26 +658,28 @@ class PlaceSorterApp:
         self._regroup()
 
     def _on_sort_by_changed(self) -> None:
-        by_place = self._sort_by() is SortBy.PLACE
-        self._set_enabled(self.place_opts, by_place)
-        if self._sort_by() is SortBy.DATE:
-            self.date_opts.pack(side=tk.LEFT)
-        else:
-            self.date_opts.pack_forget()
-        self.tree.heading("center", text="Location" if by_place else "Detail")
+        self._show_sort_options()
+        self.tree.heading("center", text="Location" if self._sort_by() is SortBy.PLACE else "Detail")
         self._regroup()
+
+    def _show_sort_options(self) -> None:
+        """Show the options that matter for the chosen sort, keeping the card's height steady."""
+        by = self._sort_by()
+        for w in (self.place_opts, self.date_opts, self.other_opts):
+            w.grid_remove()
+        if by is SortBy.PLACE:
+            self.place_opts.grid(row=0, column=0, sticky="nsew")
+        elif by is SortBy.DATE:
+            self.date_opts.grid(row=0, column=0, sticky="nsew")
+        else:
+            self.other_opts.configure(text=SORT_HINTS[by])
+            self.other_opts.grid(row=0, column=0, sticky="nw")
+        self.options_cell.update_idletasks()
+        tallest = max(self.place_opts.winfo_reqheight(), self.date_opts.winfo_reqheight())
+        self.options_cell.rowconfigure(0, minsize=tallest)
 
     def _sort_by(self) -> SortBy:
         return SortBy.from_label(self.sort_by_var.get())
-
-    def _set_enabled(self, widget: tk.Misc, enabled: bool) -> None:
-        for child in widget.winfo_children():
-            if hasattr(child, "state"):
-                try:
-                    child.state(["!disabled"] if enabled else ["disabled"])
-                except tk.TclError:
-                    pass
-            self._set_enabled(child, enabled)
 
     def _regroup(self) -> None:
         self._regroup_job = None
@@ -618,6 +788,11 @@ class PlaceSorterApp:
 
     def _refresh_buttons(self) -> None:
         busy = self.task.running
+        if busy and not self.progress.winfo_ismapped():
+            self.progress["value"] = 0
+            self.progress.pack(side=tk.RIGHT, pady=4)
+        elif not busy:
+            self.progress.pack_forget()
         self.scan_btn.state(["disabled"] if busy else ["!disabled"])
         self.sort_btn.state(["disabled"] if busy or not self.session.photos else ["!disabled"])
         self.cancel_btn.state(["!disabled"] if busy else ["disabled"])
@@ -633,15 +808,17 @@ class PlaceSorterApp:
             spread = "" if g.is_no_location or not by_place else (
                 f"{g.max_spread_m / 1000:.1f} km" if g.max_spread_m >= 1000 else f"{g.max_spread_m:.0f} m")
             parent = self.tree.insert("", tk.END, text=g.folder_name(), open=False,
-                                      values=(len(g.photos), g.date_label(),
+                                      values=(len(g.photos), self._group_dates(g),
                                               str(g.center or "—") if by_place else "", spread),
-                                      tags=("nogps",) if g.is_no_location else ())
+                                      tags=("group", "nogps") if g.is_no_location else ("group",))
             self._items[parent] = ("group", g)
-            for p in g.photos:
+            for n, p in enumerate(g.photos):
                 how = g.placements[p.path]
                 note = self._photo_note(p, how, by_place)
                 tag = {Placement.TIME_MATCH: ("inferred",), Placement.ESTIMATED: ("inferred",),
                        Placement.NO_LOCATION: ("nogps",), Placement.UNKNOWN: ("nogps",)}.get(how, ())
+                if n % 2:
+                    tag += ("stripe",)
                 when = p.taken_at.strftime("%Y-%m-%d %H:%M") if p.taken_at else ""
                 if how is Placement.ESTIMATED and p.modified_at:
                     when = p.modified_at.strftime("%Y-%m-%d %H:%M") + " (file)"
@@ -649,7 +826,7 @@ class PlaceSorterApp:
                 self._items[iid] = ("photo", p, g, how)
         if plan.unreadable:
             parent = self.tree.insert("", tk.END, text="Skipped (could not be read)",
-                                      values=(len(plan.unreadable), "", "", ""), tags=("nogps",))
+                                      values=(len(plan.unreadable), "", "", ""), tags=("group", "nogps"))
             for p in plan.unreadable:
                 iid = self.tree.insert(parent, tk.END, text=p.name, values=("", "", p.error or "", ""))
                 self._items[iid] = ("unreadable", p)
@@ -658,6 +835,14 @@ class PlaceSorterApp:
         self._refresh_buttons()
         if not (keep and self._select_photo(keep)):
             self.preview.show_nothing()
+
+    @staticmethod
+    def _group_dates(g: PhotoGroup) -> str:
+        if g.first_taken:
+            return g.date_label()
+        if any(v is Placement.ESTIMATED for v in g.placements.values()):
+            return "file dates only"
+        return "undated"
 
     # ---------- preview panel ----------
 
