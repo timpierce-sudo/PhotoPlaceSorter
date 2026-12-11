@@ -1,0 +1,4 @@
+# Only for development: tests and regenerating the README screenshots.
+-r requirements.txt
+pytest
+pyobjc-framework-Quartz; sys_platform == "darwin"   # tools/capture_demo.py finds the app window

@@ -430,3 +430,31 @@ def test_photo_details_text():
     assert "4000 × 3000 (12.0 MP)" in text and "its own GPS position" in text
     q = Photo(path=Path("/x/shot.png"), modified_at=datetime(2025, 1, 5, 9, 0))
     assert "unknown (file date 2025-01-05 09:00)" in photo_details(q) and "no GPS" in photo_details(q)
+
+
+# ---------- demo library ----------
+
+def test_demo_library_covers_every_case(tmp_path):
+    from placesorter.demo import make_demo_library
+    folder = make_demo_library(tmp_path / "Chicago weekend")
+    s = PhotoSortSession()
+    s.scan(folder, SortSettings())
+    by_place = s.build_plan(SortSettings())
+    assert len(by_place.place_groups) == 6
+    assert sum(g.count(Placement.TIME_MATCH) for g in by_place.groups) == 6   # camera + indoor shots
+    assert len(by_place.no_location_group.photos) == 3
+    assert [p.name for p in by_place.unreadable] == ["IMG_4199.jpg"]
+    assert len(s.build_plan(SortSettings(radius_m=500)).place_groups) == 5     # museum joins the park
+    by_date = s.build_plan(SortSettings(sort_by=SortBy.DATE))
+    assert [g.folder_name() for g in by_date.groups] == ["2026-06-13", "2026-06-14"]
+    assert sum(g.count(Placement.ESTIMATED) for g in by_date.groups) == 2       # screenshot + scan
+    cams = s.build_plan(SortSettings(sort_by=SortBy.CAMERA))
+    assert [g.folder_name() for g in cams.groups] == ["Apple iPhone 15 Pro", "Canon EOS R6", "Unknown camera"]
+    orient = {g.folder_name() for g in s.build_plan(SortSettings(sort_by=SortBy.ORIENTATION)).groups}
+    assert orient == {"Landscape", "Portrait"}
+
+
+def test_display_path_uses_tilde_for_home():
+    from placesorter.gui import display_path
+    assert display_path(Path.home() / "Pictures" / "Trip") == "~/Pictures/Trip"
+    assert display_path("/Volumes/Card/DCIM") == "/Volumes/Card/DCIM"

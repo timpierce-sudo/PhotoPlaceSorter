@@ -5,7 +5,7 @@ import math
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Iterable, Iterator, List, Optional
+from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Union
 
 from PIL import ExifTags, Image
 
@@ -161,13 +161,36 @@ class PhotoScanner:
             found = [p for p in folder.iterdir() if p.is_file() and self._wanted(p.name)]
         return sorted(found)
 
+    def find_in(self, sources: Union[Path, Sequence[Path]], recursive: bool = True,
+                exclude: Optional[Path] = None) -> List[Path]:
+        """Images in any mix of folders and individual files, without duplicates."""
+        if isinstance(sources, (str, Path)):
+            sources = [sources]
+        seen, found = set(), []
+        for src in sources:
+            src = Path(src)
+            if src.is_dir():
+                candidates = self.find_images(src, recursive, exclude)
+            elif src.is_file() and self._wanted(src.name):
+                candidates = [src]
+            else:
+                candidates = []
+            for c in candidates:
+                key = os.path.normcase(str(c.resolve()))
+                if key not in seen:
+                    seen.add(key)
+                    found.append(c)
+        return sorted(found)
+
     def _wanted(self, name: str) -> bool:
         return not name.startswith(".") and Path(name).suffix.lower() in self.extensions
 
-    def scan(self, folder: Path, recursive: bool = True, exclude: Optional[Path] = None,
+    def scan(self, sources: Union[Path, Sequence[Path]], recursive: bool = True,
+             exclude: Optional[Path] = None,
              progress: Optional[Callable[[int, int], None]] = None,
              cancelled: Optional[Callable[[], bool]] = None) -> Iterator[Photo]:
-        paths = self.find_images(folder, recursive, exclude)
+        """Read every image in ``sources``: a folder, a file, or a list of both."""
+        paths = self.find_in(sources, recursive, exclude)
         total = len(paths)
         for i, p in enumerate(paths, 1):
             if cancelled and cancelled():

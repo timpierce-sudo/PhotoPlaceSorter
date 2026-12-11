@@ -13,6 +13,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 
 from . import APP_NAME, __version__
 from . import theme
+from . import demo
 from .exif_reader import IMAGE_EXTENSIONS
 from .models import Photo, PhotoGroup, Placement, SortPlan
 from .organizer import SortResult, TransferMode
@@ -24,6 +25,16 @@ try:  # Pillow's Tk bridge; previews are simply hidden if it's missing
     from PIL import ImageTk
 except Exception:  # pragma: no cover - depends on install
     ImageTk = None
+
+def display_path(path) -> str:
+    """A path as people read it: '~/Pictures/Trip' rather than '/Users/me/Pictures/Trip'."""
+    p = Path(path).expanduser()
+    home = Path.home()
+    try:
+        return "~/" + str(p.relative_to(home)) if p != home else "~"
+    except ValueError:
+        return str(p)
+
 
 DISTANCE_PRESETS = [("Same room / spot (15 m)", 15), ("Same building / lot (50 m)", 50),
                     ("Same block (100 m)", 100), ("Same neighborhood (500 m)", 500),
@@ -387,7 +398,7 @@ class PlaceSorterApp:
         self.sort_by_var = tk.StringVar(value=SortBy.PLACE.label)
         self.date_by_var = tk.StringVar(value="day")
         self.use_file_date_var = tk.BooleanVar(value=True)
-        self.status_var = tk.StringVar(value="Choose a folder of photos to start.")
+        self.status_var = tk.StringVar(value="Choose a folder of photos to start, or try the demo photos.")
         self._set_radius_m(100)
         self._update_radius_text()
         self.radius_var.trace_add("write", lambda *_: self._on_radius_changed())
@@ -598,15 +609,29 @@ class PlaceSorterApp:
         self.tree.configure(yscrollcommand=scrolled)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=1, pady=1)
 
+        self.empty_state = empty = ttk.Frame(parent, padding=24)
+        ttk.Label(empty, text="No photos yet", style="Section.TLabel").pack()
+        ttk.Label(empty, text="Choose a folder or some photos in step 1, and they'll be grouped here.\n"
+                              "Just looking? Try it on a made-up weekend of photos.",
+                  style="Hint.TLabel", justify=tk.CENTER).pack(pady=(6, 14))
+        ttk.Button(empty, text="Try demo photos", command=self.load_demo).pack()
+        self._show_empty_state(True)
+
+    def _show_empty_state(self, show: bool) -> None:
+        if show:
+            self.empty_state.place(relx=0.5, rely=0.45, anchor="center")
+        else:
+            self.empty_state.place_forget()
+
     # ---------- events ----------
 
     def _choose_source(self) -> None:
         d = filedialog.askdirectory(title="Choose the folder with your photos")
         if d:
             self._chosen_files, self._files_label = [], ""
-            self.source_var.set(d)
+            self.source_var.set(display_path(d))
             if not self.output_var.get():
-                self.output_var.set(str(Path(d).parent / f"{Path(d).name} - sorted"))
+                self.output_var.set(display_path(Path(d).parent / f"{Path(d).name} - sorted"))
             self._scan()
 
     def _choose_files(self) -> None:
@@ -621,13 +646,13 @@ class PlaceSorterApp:
         self.source_var.set(self._files_label)
         if not self.output_var.get():
             first_dir = self._chosen_files[0].parent
-            self.output_var.set(str(first_dir.parent / f"{first_dir.name} - sorted"))
+            self.output_var.set(display_path(first_dir.parent / f"{first_dir.name} - sorted"))
         self._scan()
 
     @staticmethod
     def _describe_files(files: List[Path]) -> str:
         folders = {f.parent for f in files}
-        where = str(next(iter(folders))) if len(folders) == 1 else f"{len(folders)} folders"
+        where = display_path(next(iter(folders))) if len(folders) == 1 else f"{len(folders)} folders"
         return f"{len(files)} photo{'s' if len(files) != 1 else ''} chosen from {where}"
 
     def _sources(self) -> List[Path]:
@@ -640,7 +665,7 @@ class PlaceSorterApp:
     def _choose_output(self) -> None:
         d = filedialog.askdirectory(title="Choose where to create the place folders")
         if d:
-            self.output_var.set(d)
+            self.output_var.set(display_path(d))
         self._refresh_buttons()
 
     def _update_radius_text(self) -> None:
@@ -686,6 +711,32 @@ class PlaceSorterApp:
         if self.session.photos and not self.task.running:
             self._show_plan(self.session.build_plan(self.settings()))
 
+    def load_demo(self, folder: Optional[Path] = None) -> None:
+        """Make the made-up photo library (if needed) and preview it."""
+        if self.task.running:
+            return
+        folder = Path(folder) if folder else demo.default_demo_folder()
+        self.status_var.set("Making demo photos…")
+
+        def work(progress, cancelled):
+            if not any(folder.glob("IMG_*")):
+                demo.make_demo_library(folder, progress)
+            return folder
+
+        def done(made, error):
+            self._refresh_buttons()
+            if error:
+                messagebox.showerror(APP_NAME, f"Could not make the demo photos:\n{error}")
+                self.status_var.set("Demo failed.")
+                return
+            self._chosen_files, self._files_label = [], ""
+            self.source_var.set(display_path(made))
+            self.output_var.set(display_path(made.parent / f"{made.name} - sorted"))
+            self._scan()
+
+        self.task.start(work, done, self._on_progress)
+        self._refresh_buttons()
+
     def _scan(self) -> None:
         sources = self._sources()
         if not sources or not all(s.exists() for s in sources):
@@ -714,6 +765,9 @@ class PlaceSorterApp:
             self._scanned_source, self._scanned_recursive = src, settings.recursive
             if not photos:
                 self.tree.delete(*self.tree.get_children())
+                self._items.clear()
+                self.preview.show_nothing()
+                self._show_empty_state(True)
                 self.status_var.set("No photos found there.")
                 return
             self._show_plan(self.session.build_plan(self.settings()))
@@ -800,6 +854,7 @@ class PlaceSorterApp:
     # ---------- preview ----------
 
     def _show_plan(self, plan: SortPlan) -> None:
+        self._show_empty_state(False)
         keep = self._selected_photo_path()
         self.tree.delete(*self.tree.get_children())
         self._items.clear()
@@ -897,9 +952,15 @@ class PlaceSorterApp:
             detail or "no metadata")
 
 
-def main() -> None:
+def main(argv: Optional[List[str]] = None) -> None:
+    """Open the window.  --demo [FOLDER] starts with the made-up photo library."""
+    argv = sys.argv[1:] if argv is None else argv
     root = tk.Tk()
-    PlaceSorterApp(root)
+    app = PlaceSorterApp(root)
+    if "--demo" in argv:
+        i = argv.index("--demo")
+        folder = Path(argv[i + 1]).expanduser() if i + 1 < len(argv) and not argv[i + 1].startswith("-") else None
+        root.after(200, app.load_demo, folder)
     root.mainloop()
 
 

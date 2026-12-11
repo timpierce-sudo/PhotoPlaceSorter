@@ -1,75 +1,101 @@
 # Photo Place Sorter
 
-Groups photos into one folder per place, using the GPS position stored in each
-photo. It works completely offline: no map service, no place names, just the
-distance between where photos were taken.
+Sort a pile of photos into folders by **where** they were taken, or by date,
+camera, file type, orientation or size. It's a small desktop app for macOS,
+Windows and Linux, and it works completely offline: no map service and no
+account, and your photos never leave your computer.
+
+![Photo Place Sorter sorting a weekend of photos by place, then by date and camera](docs/images/demo.gif)
+
+## Try it in a minute
+
+```bash
+git clone https://github.com/timpierce-sudo/PhotoPlaceSorter.git
+cd PhotoPlaceSorter
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python run.py --demo
+```
+
+`--demo` opens the app on a made-up "weekend in Chicago": about 30 drawn
+pictures with realistic metadata. It includes iPhone photos with GPS, a camera
+without GPS, indoor shots with no GPS fix, screenshots with no metadata and one
+damaged file. Without `--demo`, press **Try demo photos** in the empty window.
+Nothing is copied until you press **Sort photos into folders**.
+
+On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
+The app needs a Python that includes Tkinter. The installers from
+[python.org](https://www.python.org/downloads/) do; on macOS with Homebrew run
+`brew install python-tk`.
 
 ## What it does
 
-- Reads GPS and capture time from JPEG, HEIC (iPhone), PNG, TIFF and WebP files.
-- Sort a whole folder (**Choose folder…**) or just the photos you pick
-  (**Choose files…**, hold ⌘ or Shift to select several).
-- Puts photos taken within a chosen distance of each other into the same group.
-  A chain of nearby photos stays together, so walking around a property or a
-  site keeps it as one place.
-- Photos without GPS (indoor shots, screenshots, a second camera) are placed
-  with the GPS photo taken closest in time, within a window you choose
-  (30 minutes by default). Anything left goes to a `No GPS location` folder.
-- Shows a preview first. Moving the distance slider regroups instantly.
-- Click a photo in the preview to see it large with its date, location,
-  camera and size; click a folder to see thumbnails of what will go in it.
-  Double-click a photo (or press **Open photo**) to open it.
-- Copies (default) or moves files. Never overwrites: name clashes become
-  `IMG_0001 (2).jpg`. `.xmp` / `.aae` sidecar files travel with their photo.
-- Writes `photo_locations.csv` (every photo, its folder, coordinates, time and
-  how it was placed) and `photo_locations.geojson` (opens in QGIS, Google
-  Earth, geojson.io) into the output folder.
+- **Groups photos by place, offline.** Photos taken within a distance you
+  choose end up in the same folder. A chain of nearby photos stays together,
+  so walking around a park or a property keeps it as one place. Drag the
+  slider or press a preset (room, building, block, neighborhood, town) and the
+  preview regroups instantly.
+- **Copes with missing GPS.** A photo without GPS, such as one from a second
+  camera, a shot indoors or a screenshot, joins the GPS photo taken closest
+  in time, within a window you choose (30 minutes by default). Anything left
+  over goes to `No GPS location`.
+- **Sorts by other metadata too:** date taken (per day, month or year),
+  camera or phone, file type, orientation and image size. See
+  [Sort options](#sort-options).
+- **Lets you look before anything moves.** Click a folder to see thumbnails
+  of what will go in it. Click a photo to see it large, with its date,
+  location, camera, size and why it was put there. Double-click to open it.
+- **Takes a folder or just the photos you pick.** Use **Choose folder…** or
+  **Choose files…** (hold ⌘ or Shift to select several).
+- **Is careful with your files.** It copies by default (or moves, if you
+  choose), never overwrites anything (`IMG_0001 (2).jpg`), and keeps `.xmp`
+  and `.aae` edit files with their photo.
+- **Leaves a record.** `photo_locations.csv` lists every photo, its folder,
+  coordinates, date and how it was placed, and `photo_locations.geojson`
+  opens in QGIS, Google Earth or geojson.io.
+- Reads JPEG, HEIC (iPhone), PNG, TIFF and WebP.
 
-Folders are named `Place 01 - 2026-11-03 - 41.88280, -87.62322`, numbered in
-the order the places were first visited.
+| Click a photo to see it and its details | Or sort by date, camera, type, orientation or size |
+|---|---|
+| ![A photo selected, with a large preview and its date, location and camera](docs/images/03-photo.png) | ![Photos sorted by date, with thumbnails of one day](docs/images/05-by-date.png) |
 
-## Sort by something other than place
+## Sort options
 
-The **Sort into folders by** menu (or `--sort-by` on the command line) picks
-what the folders are made from. Changing it regroups the preview instantly.
+Pick one in **Sort into folders by** (or `--sort-by` on the command line).
 
-| Choice | `--sort-by` | Folders | When a photo doesn't have it |
+| Choice | `--sort-by` | Folders | Photos missing that information |
 |---|---|---|---|
-| Place (GPS distance) | `place` (default) | `Place 01 - …` | time match, then `No GPS location` |
-| Date taken | `date` | `2026-06-02`, or `2026-06` / `2026` with `--date-by month\|year` | the file's modified date is used and marked *estimated*; with `--no-file-date` (or the checkbox off) it goes to `Unknown date` |
+| Place (GPS distance) | `place` (default) | `Place 01 - 2026-06-13 - 41.88277, -87.62256` | matched by time, otherwise `No GPS location` |
+| Date taken | `date` | `2026-06-13`, or `2026-06` / `2026` with `--date-by month\|year` | dated by the file's modified date and marked *estimated*; with that turned off (`--no-file-date`) they go to `Unknown date` |
 | Camera / phone | `camera` | `Apple iPhone 15 Pro` | `Unknown camera` |
-| File type | `type` | `JPEG`, `HEIC`, `PNG` … | read from the file itself, so it always works |
-| Orientation | `orientation` | `Landscape`, `Portrait`, `Square` | read from the image (EXIF rotation respected) |
-| Image size | `size` | `Small (under 2 MP)` … `Very large (20+ MP)` | read from the image |
+| File type | `type` | `JPEG`, `HEIC`, `PNG` … | always known, read from the file |
+| Orientation | `orientation` | `Landscape`, `Portrait`, `Square` | always known; sideways photos count the way they're shown |
+| Image size | `size` | `Small (under 2 MP)` … `Very large (20+ MP)` | always known |
 
-The date comes from EXIF DateTimeOriginal, then DateTimeDigitized, then
-DateTime. Estimated photos show in orange in the preview, and
-`photo_locations.csv` has a `date_source` column (`exif` or `file modified`).
+Place folders are numbered in the order the places were first visited. The
+date comes from EXIF DateTimeOriginal, then DateTimeDigitized, then DateTime.
+In the preview, orange means estimated or matched by time, and red means the
+information is missing.
 
-```bash
-.venv/bin/python -m placesorter.cli "~/Pictures/Trip" "~/Pictures/By month" --sort-by date --date-by month --dry-run
-```
+## Command line
 
-## Run it
-
-```bash
-cd ~/Desktop/PythonProject/PhotoPlaceSorter
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python run.py
-```
-
-Command line, without the window. Give one or more folders and/or photo
+The same sorting without the window. Give one or more folders and/or photo
 files, then the output folder last:
 
 ```bash
-.venv/bin/python -m placesorter.cli "~/Pictures/Site visit" "~/Pictures/Sorted" --radius 50 --dry-run
-.venv/bin/python -m placesorter.cli ~/Pictures/IMG_0012.HEIC ~/Pictures/IMG_0013.HEIC ~/Desktop/More "~/Pictures/Sorted"
+.venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/Trip-sorted --radius 50 --dry-run
+.venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/By-month --sort-by date --date-by month
+.venv/bin/python -m placesorter.cli IMG_0012.HEIC IMG_0013.HEIC ~/Desktop/More ~/Pictures/Sorted --move
 ```
+
+`--dry-run` only prints the plan. Run with `--help` for every option.
+`python -m placesorter.demo FOLDER` writes the demo photos to a folder of your
+choice.
 
 ## Build a double-clickable app
 
-Mac: `./build_app.sh` makes `dist/Photo Place Sorter.app`.
+Mac: `./build_app.sh` makes `dist/Photo Place Sorter.app`. On first launch,
+right-click it and choose **Open**, because it isn't notarized by Apple.
 
 Windows (in PowerShell, from this folder):
 
@@ -79,18 +105,28 @@ py -m venv .venv
 .venv\Scripts\pyinstaller --noconfirm --windowed --name "Photo Place Sorter" --collect-all pillow_heif run.py
 ```
 
-## Code layout
+## Development
+
+```bash
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q tests          # run the tests
+.venv/bin/python tools/capture_demo.py       # macOS: redo the screenshots and GIF above
+```
+
+`tools/capture_demo.py` drives the app through the demo and captures only
+its own window. macOS asks once for Screen Recording permission for your
+terminal or editor.
 
 | File | Class(es) | Job |
 |---|---|---|
 | `placesorter/models.py` | `GeoPoint`, `Photo`, `PhotoGroup`, `SortPlan` | data, haversine distance, folder names |
-| `placesorter/exif_reader.py` | `ExifReader`, `PhotoScanner` | read GPS/time, find image files |
+| `placesorter/exif_reader.py` | `ExifReader`, `PhotoScanner` | read GPS, date, camera and size; find image files |
 | `placesorter/clustering.py` | `DistanceClusterer`, `TimeMatchPolicy`, `KeepSeparatePolicy`, `PhotoGrouper` | group by distance, place no-GPS photos |
 | `placesorter/sorting.py` | `SortBy`, `DateKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `KeyGrouper` | group by date, camera, type, orientation or size |
 | `placesorter/organizer.py` | `FileOrganizer` | copy/move files, write CSV + GeoJSON |
-| `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the UI and CLI |
+| `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the window and the command line |
 | `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache` | preview images, made in the background |
-| `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel` | the Tkinter window |
+| `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel` | the window |
 | `placesorter/theme.py` | `apply`, `card` | the light look: colours, fonts, drawn checkboxes and slider |
-
-Tests: `.venv/bin/pip install pytest && .venv/bin/python -m pytest -q tests`
+| `placesorter/demo.py` | `make_demo_library` | the made-up demo photos |
+| `placesorter/cli.py` | `main` | the command line |
