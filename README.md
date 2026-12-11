@@ -9,6 +9,17 @@ account, and your photos never leave your computer.
 
 ## Try it in a minute
 
+> [!IMPORTANT]
+> **You need a Python that includes Tkinter**, or the window won't open.
+> Check first: `python3 -c "import tkinter"` should print nothing.
+> If it prints `No module named '_tkinter'`:
+> - **macOS:** install Python from [python.org](https://www.python.org/downloads/)
+>   and use `/Library/Frameworks/Python.framework/Versions/3.13/bin/python3`
+>   (or your version) in the `venv` step below, or with Homebrew run
+>   `brew install python-tk`. Pythons from pyenv are often built without Tkinter.
+> - **Linux:** install your distro's package, e.g. `sudo apt install python3-tk`.
+> - **Windows:** the python.org installer includes it; keep "tcl/tk and IDLE" ticked.
+
 ```bash
 git clone https://github.com/timpierce-sudo/PhotoPlaceSorter.git
 cd PhotoPlaceSorter
@@ -24,9 +35,6 @@ damaged file. Without `--demo`, press **Try demo photos** in the empty window.
 Nothing is copied until you press **Sort photos into folders**.
 
 On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
-The app needs a Python that includes Tkinter. The installers from
-[python.org](https://www.python.org/downloads/) do; on macOS with Homebrew run
-`brew install python-tk`.
 
 ## What it does
 
