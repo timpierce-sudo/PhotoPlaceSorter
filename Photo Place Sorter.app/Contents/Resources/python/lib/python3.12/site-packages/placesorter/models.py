@@ -166,6 +166,7 @@ class SortPlan:
         return sum(len(g.photos) for g in self.groups)
 
     def summary(self) -> str:
+        """One line for the status bar, e.g. '29 photos in 6 places, 6 placed by time'."""
         nl = self.no_location_group
         if self.sort_by != "place":
             n = len(self.place_groups)

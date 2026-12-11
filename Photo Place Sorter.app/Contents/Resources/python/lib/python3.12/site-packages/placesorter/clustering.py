@@ -17,6 +17,12 @@ from .models import EARTH_RADIUS_M, Photo, PhotoGroup, Placement, SortPlan
 
 
 class _UnionFind:
+    """Tracks which items are joined into the same group (disjoint-set forest).
+
+    ``find`` gives a group's representative; ``union`` merges two groups. Path
+    halving in ``find`` keeps lookups close to constant time.
+    """
+
     def __init__(self, n: int) -> None:
         self.parent = list(range(n))
 
@@ -56,6 +62,7 @@ class DistanceClusterer(ClusteringStrategy):
         self.radius_m = float(radius_m)
 
     def cluster(self, photos: Sequence[Photo]) -> List[List[Photo]]:
+        """Group the photos that have GPS; photos without GPS are ignored here."""
         pts = [p for p in photos if p.location is not None]
         if not pts:
             return []
@@ -126,6 +133,7 @@ class TimeMatchPolicy(NoGpsPolicy):
         self._owners: List[PhotoGroup] = []
 
     def prepare(self, groups: List[PhotoGroup]) -> None:
+        """Index every GPS photo by time, once per plan, for fast lookups."""
         pairs = sorted(
             ((p.taken_at, g) for g in groups for p in g.photos if p.taken_at and p.has_gps),
             key=lambda t: t[0],
@@ -134,6 +142,7 @@ class TimeMatchPolicy(NoGpsPolicy):
         self._owners = [g for _, g in pairs]
 
     def assign(self, photo: Photo, groups: List[PhotoGroup]) -> Optional[PhotoGroup]:
+        """Binary-search the GPS photo nearest in time, in either direction."""
         if not photo.taken_at or not self._times:
             return None
         i = bisect_left(self._times, photo.taken_at)
@@ -154,6 +163,7 @@ class PhotoGrouper:
         self.no_gps_policy = no_gps_policy or KeepSeparatePolicy()
 
     def plan(self, photos: Sequence[Photo]) -> SortPlan:
+        """Cluster GPS photos, place the rest by policy, then number and order the groups."""
         unreadable = [p for p in photos if p.error]
         readable = [p for p in photos if not p.error]
         with_gps = [p for p in readable if p.has_gps]

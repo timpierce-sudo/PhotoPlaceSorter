@@ -19,6 +19,8 @@ from .sorting import KeyGrouper, SortBy, make_key
 
 @dataclass
 class SortSettings:
+    """Every choice that affects grouping or sorting, with the app's defaults."""
+
     radius_m: float = 100.0
     match_no_gps_by_time: bool = True
     time_window_min: float = 30.0
@@ -30,6 +32,8 @@ class SortSettings:
 
 
 class PhotoSortSession:
+    """Holds the scanned photos and the current plan between steps."""
+
     def __init__(self, scanner: Optional[PhotoScanner] = None) -> None:
         self.scanner = scanner or PhotoScanner()
         self.sources: List[Path] = []
@@ -50,6 +54,7 @@ class PhotoSortSession:
         return self.photos
 
     def build_plan(self, settings: SortSettings) -> SortPlan:
+        """Group the scanned photos with ``settings``. Fast; touches no files."""
         if settings.sort_by is not SortBy.PLACE:
             key = make_key(settings.sort_by, settings.date_granularity, settings.use_file_date)
             self.plan = KeyGrouper(key, settings.sort_by.value).plan(self.photos)

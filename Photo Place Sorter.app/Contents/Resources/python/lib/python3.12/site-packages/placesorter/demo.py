@@ -26,6 +26,7 @@ from PIL import ExifTags, Image, ImageDraw, ImageFilter
 from .exif_reader import HEIF_SUPPORTED
 
 DEMO_FOLDER_NAME = "Chicago weekend"
+DAMAGED_NAME = "IMG_4199.jpg"  # a broken file, to show how unreadable photos are skipped
 
 IPHONE = ("Apple", "iPhone 15 Pro")
 CAMERA = ("Canon", "Canon EOS R6")
@@ -175,6 +176,8 @@ SCENES: dict = {"city": _city, "museum": _museum, "pier": _pier, "park": _park,
 
 @dataclass
 class DemoShot:
+    """One made-up photo: its file name, what it shows, and the metadata to write."""
+
     name: str
     scene: str
     when: datetime
@@ -193,6 +196,7 @@ NORTH_AVE_BEACH = (41.91450, -87.62350)
 
 
 def demo_shots() -> List[DemoShot]:
+    """The weekend, in order. Times and places are chosen so each sort shows something."""
     sat, sun = datetime(2026, 6, 13), datetime(2026, 6, 14)
     t = lambda day, hh, mm: day + timedelta(hours=hh, minutes=mm)  # noqa: E731
     shots = [
@@ -246,6 +250,7 @@ def _dms(value: float):
 
 
 def _exif(shot: DemoShot, rng: random.Random) -> Image.Exif:
+    """EXIF for a shot: camera, date taken and (if it has a place) a GPS position."""
     exif = Image.Exif()
     make, model = shot.camera
     exif[ExifTags.Base.Make] = make
@@ -281,11 +286,24 @@ def make_demo_library(folder: Path, progress: Optional[Callable[[int, int], None
         os.utime(path, (stamp, stamp))  # files without metadata get their date from this
         if progress:
             progress(i, len(shots))
-    (folder / "IMG_4199.jpg").write_bytes(b"\xff\xd8\xff\xe0 damaged during copy")  # shows up as skipped
+    (folder / DAMAGED_NAME).write_bytes(b"\xff\xd8\xff\xe0 damaged during copy")  # shows up as skipped
     return folder
 
 
+def demo_library_complete(folder: Path) -> bool:
+    """True when every demo file is already in ``folder``.
+
+    Lets the app reuse an existing library, but rebuild one that was only half
+    written (the app closed mid-way), partly moved away by a "Move" sort, or
+    thinned out by the system cleaning its temporary folder.
+    """
+    folder = Path(folder)
+    names = [s.name for s in demo_shots()] + [DAMAGED_NAME]
+    return all((folder / n).is_file() for n in names)
+
+
 def default_demo_folder() -> Path:
+    """Where the app keeps the demo photos: a folder in the system's temp space."""
     return Path(tempfile.gettempdir()) / "Photo Place Sorter demo" / DEMO_FOLDER_NAME
 
 
