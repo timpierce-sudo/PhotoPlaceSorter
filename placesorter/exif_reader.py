@@ -45,6 +45,7 @@ def _rational_to_float(value) -> float:
 
 
 def _dms_to_decimal(dms, ref) -> Optional[float]:
+    """EXIF degrees/minutes/seconds plus N/S/E/W -> signed decimal degrees, or None."""
     try:
         parts = [_rational_to_float(v) for v in dms]
         while len(parts) < 3:
@@ -63,6 +64,7 @@ def _dms_to_decimal(dms, ref) -> Optional[float]:
 
 
 def _parse_exif_datetime(raw) -> Optional[datetime]:
+    """EXIF date text ('2026:06:13 09:12:00', with small variations) -> datetime, or None."""
     if not raw:
         return None
     if isinstance(raw, bytes):
@@ -80,6 +82,7 @@ class ExifReader:
     """Turns an image path into a :class:`Photo`. Never raises for a bad file."""
 
     def read(self, path: Path) -> Photo:
+        """Read one file. Problems end up in ``photo.error`` instead of raising."""
         photo = Photo(path=Path(path))
         try:
             photo.modified_at = datetime.fromtimestamp(photo.path.stat().st_mtime)
@@ -109,6 +112,7 @@ class ExifReader:
 
     @staticmethod
     def _location(exif) -> Optional[GeoPoint]:
+        """The GPS position, or None when missing, broken or the (0, 0) 'no fix' value."""
         try:
             gps = exif.get_ifd(ExifTags.IFD.GPSInfo)
         except Exception:
@@ -129,6 +133,7 @@ class ExifReader:
 
     @staticmethod
     def _taken_at(exif) -> Optional[datetime]:
+        """When the photo was taken: the original time, else digitized, else file's EXIF time."""
         try:
             sub = exif.get_ifd(ExifTags.IFD.Exif)
         except Exception:
@@ -147,6 +152,7 @@ class PhotoScanner:
 
     def find_images(self, folder: Path, recursive: bool = True,
                     exclude: Optional[Path] = None) -> List[Path]:
+        """Image files in ``folder`` (and its subfolders), skipping hidden ones and ``exclude``."""
         folder = Path(folder)
         exclude = Path(exclude).resolve() if exclude else None
         found: List[Path] = []

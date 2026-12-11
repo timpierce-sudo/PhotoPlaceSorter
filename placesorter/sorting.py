@@ -18,6 +18,8 @@ KeyResult = Tuple[str, Any, Placement]  # (folder label, ordering value, how it 
 
 
 class SortBy(Enum):
+    """The choices in the 'Sort into folders by' menu."""
+
     PLACE = "place"
     DATE = "date"
     CAMERA = "camera"
@@ -47,6 +49,8 @@ DATE_GRANULARITIES = ("day", "month", "year")
 
 
 class SortKey(ABC):
+    """Turns a photo into the name of its folder for one kind of sort."""
+
     unknown_label: str = "Unknown"
     chronological: bool = False  # order folders by value (dates) instead of by size
 
@@ -56,6 +60,8 @@ class SortKey(ABC):
 
 
 class DateKey(SortKey):
+    """One folder per day, month or year taken; optionally falls back to the file's date."""
+
     unknown_label = "Unknown date"
     chronological = True
     _FORMATS = {"day": "%Y-%m-%d", "month": "%Y-%m", "year": "%Y"}
@@ -77,6 +83,8 @@ class DateKey(SortKey):
 
 
 class CameraKey(SortKey):
+    """One folder per camera or phone model."""
+
     unknown_label = "Unknown camera"
 
     def key(self, photo: Photo) -> Optional[KeyResult]:
@@ -85,6 +93,8 @@ class CameraKey(SortKey):
 
 
 class FileTypeKey(SortKey):
+    """One folder per image format (JPEG, HEIC, PNG ...)."""
+
     unknown_label = "Unknown file type"
 
     def key(self, photo: Photo) -> Optional[KeyResult]:
@@ -93,6 +103,8 @@ class FileTypeKey(SortKey):
 
 
 class OrientationKey(SortKey):
+    """Landscape, Portrait or Square, as the photo is displayed."""
+
     unknown_label = "Unknown orientation"
 
     def key(self, photo: Photo) -> Optional[KeyResult]:
@@ -107,6 +119,8 @@ class OrientationKey(SortKey):
 
 
 class SizeKey(SortKey):
+    """Resolution buckets, from Small to Very large."""
+
     unknown_label = "Unknown size"
     chronological = True  # small to large reads better than by count
     BUCKETS = ((2.0, "Small (under 2 MP)"), (8.0, "Medium (2-8 MP)"),
@@ -123,6 +137,7 @@ class SizeKey(SortKey):
 
 
 def make_key(sort_by: SortBy, date_granularity: str = "day", use_file_date: bool = True) -> SortKey:
+    """The :class:`SortKey` for a non-place sort."""
     if sort_by is SortBy.DATE:
         return DateKey(date_granularity, use_file_date)
     keys = {SortBy.CAMERA: CameraKey, SortBy.FILE_TYPE: FileTypeKey,
@@ -140,6 +155,7 @@ class KeyGrouper:
         self.sort_by = sort_by or "metadata"
 
     def plan(self, photos: Sequence[Photo]) -> SortPlan:
+        """One group per label; photos without the value go to the 'Unknown ...' group, last."""
         unreadable = [p for p in photos if p.error]
         buckets: Dict[str, PhotoGroup] = {}
         order: Dict[str, Any] = {}

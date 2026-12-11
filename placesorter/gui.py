@@ -1,6 +1,7 @@
 """Desktop window (Tkinter, ships with Python on macOS and Windows)."""
 from __future__ import annotations
 
+import math
 import os
 import queue
 import subprocess
@@ -36,6 +37,27 @@ def display_path(path) -> str:
         return str(p)
 
 
+def plural(n: int, word: str) -> str:
+    """'1 photo', '3 photos'."""
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
+def wheel_units(delta: int, platform: str, tk_version: float) -> int:
+    """How many lines to scroll for one mouse-wheel event (negative = up).
+
+    Tk reports wheel movement differently by version and system: Tk 8.6 on a
+    Mac sends small numbers (1, 2, 3 ...), while Windows, Linux and every Tk 9
+    send 120 per wheel notch. Treating 120 as 120 lines would jump to the end
+    of the panel, so those are divided down, keeping at least one line.
+    """
+    if delta == 0:
+        return 0
+    if platform == "darwin" and tk_version < 8.7:
+        return -delta
+    lines = int(delta / 120)
+    return -lines if lines else (-1 if delta > 0 else 1)
+
+
 DISTANCE_PRESETS = [("Same room / spot (15 m)", 15), ("Same building / lot (50 m)", 50),
                     ("Same block (100 m)", 100), ("Same neighborhood (500 m)", 500),
                     ("Same town (5 km)", 5000)]
@@ -51,6 +73,7 @@ class BackgroundTask:
         self.running = False
 
     def start(self, work: Callable, on_done: Callable, on_progress: Callable[[int, int], None]) -> None:
+        """Run ``work(progress, cancelled)`` on a thread; ``on_done(result, error)`` runs on the UI thread."""
         self.cancel_flag.clear()
         self.running = True
 
@@ -65,6 +88,7 @@ class BackgroundTask:
         self._poll(on_done, on_progress)
 
     def _poll(self, on_done, on_progress) -> None:
+        """Pass the worker's messages to the UI; Tk widgets may only be touched from this thread."""
         try:
             while True:
                 kind, a, b = self.events.get_nowait()
@@ -161,7 +185,7 @@ class PreviewPanel(ttk.Frame):
         self.body.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
         self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._body_id, width=e.width))
         self.bind("<Enter>", lambda _e: self._wheel(True))
-        self.bind("<Leave>", lambda _e: self._wheel(False))
+        self.bind("<Leave>", lambda e: self._wheel(False, e))
 
         self.eyebrow = ttk.Label(self.body, style="Key.TLabel")
         self.eyebrow.pack(anchor="w")
@@ -197,6 +221,7 @@ class PreviewPanel(ttk.Frame):
         self.empty.pack(anchor="w")
 
     def show_photo(self, photo: Photo, group: Optional[PhotoGroup], how: Optional[Placement]) -> None:
+        """One photo, large, with its details and where it will go."""
         self._reset()
         self._current = photo.path
         self.eyebrow.configure(text="PHOTO")
@@ -210,12 +235,13 @@ class PreviewPanel(ttk.Frame):
         self._load([(photo.path, self.BIG, self.image)])
 
     def show_group(self, group: PhotoGroup) -> None:
+        """A folder: its name, photo count, and thumbnails of the first photos."""
         self._reset()
         n = len(group.photos)
         head, rest = split_folder_name(group.folder_name())
         self.eyebrow.configure(text="FOLDER")
         self.title.configure(text=head)
-        bits = [f"{n} photo{'s' if n != 1 else ''}"]
+        bits = [plural(n, "photo")]
         if rest:
             bits.append(rest)
         elif group.first_taken:
@@ -244,6 +270,7 @@ class PreviewPanel(ttk.Frame):
         self._load(wanted)
 
     def show_unreadable(self, photo: Photo) -> None:
+        """A file that couldn't be read, with the reason."""
         self._reset()
         self.eyebrow.configure(text="SKIPPED")
         self.title.configure(text=photo.name)
@@ -281,26 +308,54 @@ class PreviewPanel(ttk.Frame):
             self.scrollbar.pack(side=tk.RIGHT, fill=tk.Y, before=self.canvas)
         self.scrollbar.set(first, last)
 
-    def _wheel(self, on: bool) -> None:
+    # Wheel events go to the widget under the pointer, and the panel's content
+    # is many small widgets. So while the pointer is anywhere over the panel we
+    # catch wheel events app-wide (bind_all), and release them when it leaves.
+    _WHEEL_EVENTS = ("<MouseWheel>", "<Button-4>", "<Button-5>", "<TouchpadScroll>")
+
+    def _wheel(self, on: bool, event=None) -> None:
         """Scroll with the mouse wheel / trackpad while the pointer is over the panel."""
         if on:
             self.bind_all("<MouseWheel>", self._on_wheel)
-            self.bind_all("<Button-4>", lambda _e: self.canvas.yview_scroll(-1, "units"))
-            self.bind_all("<Button-5>", lambda _e: self.canvas.yview_scroll(1, "units"))
-        else:
-            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all("<Button-4>", lambda _e: self._scroll_units(-1))  # Linux wheel up
+            self.bind_all("<Button-5>", lambda _e: self._scroll_units(1))   # Linux wheel down
+            try:  # Tk 9 sends trackpad scrolling as its own event; Tk 8.6 doesn't have it
+                self.bind_all("<TouchpadScroll>", self._on_touchpad)
+            except tk.TclError:
+                pass
+            return
+        # Tk also reports "leave" when the pointer moves onto one of the panel's
+        # own child widgets. Only let go when it has really left the panel.
+        if event is not None:
+            under = self.winfo_containing(event.x_root, event.y_root)
+            if under is not None and str(under).startswith(str(self)):
+                return
+        for seq in self._WHEEL_EVENTS:
+            try:
                 self.unbind_all(seq)
+            except tk.TclError:
+                pass
+
+    def _scroll_units(self, step: int) -> None:
+        if self.scrollbar.winfo_ismapped():  # only when there is something to scroll
+            self.canvas.yview_scroll(step, "units")
 
     def _on_wheel(self, event) -> None:
+        self._scroll_units(wheel_units(event.delta, sys.platform, tk.TkVersion))
+
+    def _on_touchpad(self, event) -> None:
+        """Tk 9 trackpad scrolling: move by the exact number of pixels swiped."""
         if not self.scrollbar.winfo_ismapped():
             return
-        if sys.platform == "darwin":
-            step = -event.delta
-        else:
-            step = -int(event.delta / 120) or (-1 if event.delta > 0 else 1)
-        self.canvas.yview_scroll(step, "units")
+        _dx, dy = (int(v) for v in self.tk.splitlist(
+            self.tk.call("::tk::PreciseScrollDeltas", event.delta)))
+        top = self.canvas.yview()[0]
+        content = self.body.winfo_height() or 1
+        # yview works in fractions of the content's height, so convert pixels.
+        self.canvas.yview_moveto(max(0.0, top - dy / content))
 
     def _reset(self) -> None:
+        """Clear the panel and forget any thumbnails still being made for it."""
         self.canvas.yview_moveto(0)
         for w in (self.image_box, self.grid_box, self.details, self.open_btn, self.empty):
             w.pack_forget()
@@ -313,6 +368,7 @@ class PreviewPanel(ttk.Frame):
             self._ticket = self.loader.request([])  # drop anything still waiting
 
     def _load(self, wanted: List[Tuple[Path, int, tk.Label]]) -> None:
+        """Show cached thumbnails at once; ask the loader thread for the rest."""
         if not self.loader:
             for _, _, label in wanted:
                 label.configure(text="(preview needs Pillow's Tk support)")
@@ -333,6 +389,7 @@ class PreviewPanel(ttk.Frame):
         label.configure(image=tk_img, text="")
 
     def _poll(self) -> None:
+        """Put finished thumbnails in place. Results for an older selection are dropped."""
         if self.loader:
             try:
                 while True:
@@ -366,6 +423,12 @@ SORT_HINTS = {
 
 
 class PlaceSorterApp:
+    """The main window: choose photos, choose how to group, preview, then sort.
+
+    Scanning and sorting run on a background thread (see :class:`BackgroundTask`);
+    regrouping is instant, so every option change just rebuilds the list.
+    """
+
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.session = PhotoSortSession()
@@ -387,6 +450,7 @@ class PlaceSorterApp:
     # ---------- state ----------
 
     def _init_vars(self) -> None:
+        """The Tk variables behind every control, with their starting values."""
         self.source_var = tk.StringVar()
         self.output_var = tk.StringVar()
         self.radius_var = tk.DoubleVar()
@@ -404,21 +468,39 @@ class PlaceSorterApp:
         self.radius_var.trace_add("write", lambda *_: self._on_radius_changed())
 
     def settings(self) -> SortSettings:
+        """The choices currently on screen, as one settings object."""
         return SortSettings(radius_m=self._radius_m(),
                             match_no_gps_by_time=self.time_match_var.get(),
-                            time_window_min=max(1, int(self.time_window_var.get() or 30)),
+                            time_window_min=self._time_window_min(),
                             recursive=self.recursive_var.get(),
                             mode=TransferMode(self.mode_var.get()),
                             sort_by=SortBy.from_label(self.sort_by_var.get()),
                             date_granularity=self.date_by_var.get(),
                             use_file_date=self.use_file_date_var.get())
 
+    def _time_window_min(self) -> int:
+        """The minutes box, kept usable whatever was typed into it.
+
+        Reading a Tk number variable raises an error when the box is empty or
+        holds letters, which would silently break scanning and sorting. Fall
+        back to 30 minutes and put the number actually used back in the box.
+        """
+        try:
+            typed = int(self.time_window_var.get())
+        except (tk.TclError, ValueError):
+            typed = None
+        minutes = min(max(typed if typed is not None else 30, 1), 720)  # the spinbox's range
+        if minutes != typed:
+            self.time_window_var.set(minutes)
+        return minutes
+
+    # The distance slider is logarithmic, so small distances get as much room
+    # as large ones: slider 0..100 maps to 5 m .. 20 km (5 m × 4000^(x/100)).
+
     def _radius_m(self) -> float:
-        # slider is logarithmic: 0..100 -> 5 m .. 20 km
         return round(5 * (4000 ** (self.radius_var.get() / 100.0)))
 
     def _set_radius_m(self, metres: float) -> None:
-        import math
         self.radius_var.set(100.0 * math.log(metres / 5) / math.log(4000))
 
     # ---------- layout ----------
@@ -427,6 +509,7 @@ class PlaceSorterApp:
         self.fonts = theme.apply(self.root)
 
     def _build_ui(self) -> None:
+        """Header, the two step cards, the action buttons, the list and preview, the status bar."""
         self._build_header()
         body = ttk.Frame(self.root, style="App.TFrame", padding=(16, 14, 16, 10))
         body.pack(fill=tk.BOTH, expand=True)
@@ -493,6 +576,7 @@ class PlaceSorterApp:
         tk.Frame(self.root, height=1, background=theme.BORDER).pack(fill=tk.X)
 
     def _build_step_photos(self, parent) -> tk.Frame:
+        """Card 1: what to sort, where to put it, copy or move."""
         outer, box = theme.card(parent, padding=16)
         theme.step_heading(box, 1, "Choose photos", self.fonts).grid(row=0, column=0, columnspan=3,
                                                                       sticky="w", pady=(0, 10))
@@ -518,6 +602,7 @@ class PlaceSorterApp:
         return outer
 
     def _build_step_grouping(self, parent) -> tk.Frame:
+        """Card 2: the Sort by menu, and the options for the chosen sort."""
         outer, box = theme.card(parent, padding=16)
         theme.step_heading(box, 2, "How to group", self.fonts).grid(row=0, column=0, sticky="w", pady=(0, 10))
         sortrow = ttk.Frame(box)
@@ -579,6 +664,7 @@ class PlaceSorterApp:
         return outer
 
     def _build_list(self, parent) -> None:
+        """The folder/photo list, and the message shown while it is empty."""
         cols = ("photos", "dates", "center", "spread")
         self.tree = ttk.Treeview(parent, columns=cols, show="tree headings")
         self.tree.heading("#0", text="Folder / photo", anchor="w")
@@ -617,6 +703,13 @@ class PlaceSorterApp:
         ttk.Button(empty, text="Try demo photos", command=self.load_demo).pack()
         self._show_empty_state(True)
 
+    def _clear_list(self) -> None:
+        """Empty the photo list and preview, and show the "No photos yet" message."""
+        self.tree.delete(*self.tree.get_children())
+        self._items.clear()
+        self.preview.show_nothing()
+        self._show_empty_state(True)
+
     def _show_empty_state(self, show: bool) -> None:
         if show:
             self.empty_state.place(relx=0.5, rely=0.45, anchor="center")
@@ -626,6 +719,7 @@ class PlaceSorterApp:
     # ---------- events ----------
 
     def _choose_source(self) -> None:
+        """Pick a folder; suggests an output folder next to it and scans."""
         d = filedialog.askdirectory(title="Choose the folder with your photos")
         if d:
             self._chosen_files, self._files_label = [], ""
@@ -635,6 +729,7 @@ class PlaceSorterApp:
             self._scan()
 
     def _choose_files(self) -> None:
+        """Pick individual photos; the entry then shows a summary of them."""
         patterns = " ".join(f"*{e} *{e.upper()}" for e in sorted(IMAGE_EXTENSIONS))
         picked = filedialog.askopenfilenames(
             title="Choose photos to sort (hold ⌘ or Shift to pick several)",
@@ -653,7 +748,7 @@ class PlaceSorterApp:
     def _describe_files(files: List[Path]) -> str:
         folders = {f.parent for f in files}
         where = display_path(next(iter(folders))) if len(folders) == 1 else f"{len(folders)} folders"
-        return f"{len(files)} photo{'s' if len(files) != 1 else ''} chosen from {where}"
+        return f"{plural(len(files), 'photo')} chosen from {where}"
 
     def _sources(self) -> List[Path]:
         """The chosen files, or the folder (or file) typed in the box."""
@@ -719,7 +814,7 @@ class PlaceSorterApp:
         self.status_var.set("Making demo photos…")
 
         def work(progress, cancelled):
-            if not any(folder.glob("IMG_*")):
+            if not demo.demo_library_complete(folder):
                 demo.make_demo_library(folder, progress)
             return folder
 
@@ -738,6 +833,7 @@ class PlaceSorterApp:
         self._refresh_buttons()
 
     def _scan(self) -> None:
+        """Read the chosen photos in the background, then show the grouping."""
         sources = self._sources()
         if not sources or not all(s.exists() for s in sources):
             messagebox.showwarning(APP_NAME, "Choose a folder of photos, or some photo files, first.")
@@ -764,10 +860,7 @@ class PlaceSorterApp:
                 return
             self._scanned_source, self._scanned_recursive = src, settings.recursive
             if not photos:
-                self.tree.delete(*self.tree.get_children())
-                self._items.clear()
-                self.preview.show_nothing()
-                self._show_empty_state(True)
+                self._clear_list()
                 self.status_var.set("No photos found there.")
                 return
             self._show_plan(self.session.build_plan(self.settings()))
@@ -776,6 +869,7 @@ class PlaceSorterApp:
         self._refresh_buttons()
 
     def _sort(self) -> None:
+        """Copy or move the photos as previewed, after asking to confirm."""
         out = self.output_var.get().strip()
         if not out:
             messagebox.showwarning(APP_NAME, "Choose where the sorted folders should go.")
@@ -784,15 +878,18 @@ class PlaceSorterApp:
         if self._scanned_source != src or self._scanned_recursive != self.recursive_var.get():
             self._scan()  # folder changed since preview: preview first
             return
-        plan = self.session.plan or self.session.build_plan(self.settings())
         settings = self.settings()
-        verb = "Move" if settings.mode is TransferMode.MOVE else "Copy"
+        # Sort exactly what the list shows (it is regrouped on every change).
+        plan = self.session.plan or self.session.build_plan(settings)
+        moving = settings.mode is TransferMode.MOVE
+        verb = "Move" if moving else "Copy"
         if not messagebox.askokcancel(
-                APP_NAME, f"{verb} {plan.photo_count} photos into {len(plan.groups)} folders in:\n\n{out}\n\n"
+                APP_NAME, f"{verb} {plural(plan.photo_count, 'photo')} into "
+                          f"{plural(len(plan.groups), 'folder')} in:\n\n{out}\n\n"
                           f"Existing files are never overwritten."):
             return
         output = Path(out).expanduser()
-        self.status_var.set(f"{verb[:-1] if verb.endswith('e') else verb}ing photos…")
+        self.status_var.set("Moving photos…" if moving else "Copying photos…")
 
         def work(progress, cancelled):
             return self.session.apply(output, settings, progress, cancelled)
@@ -803,16 +900,24 @@ class PlaceSorterApp:
                 messagebox.showerror(APP_NAME, f"Sorting stopped:\n{error}")
                 self.status_var.set("Sorting failed.")
                 return
-            msg = f"{'Moved' if settings.mode is TransferMode.MOVE else 'Copied'} {result.done} photos."
+            msg = f"{'Moved' if moving else 'Copied'} {plural(result.done, 'photo')}."
             if result.cancelled:
                 msg += " Cancelled before the end."
+            problems = result.errors + result.warnings
             if result.errors:
-                msg += f" {len(result.errors)} could not be copied."
-                messagebox.showwarning(APP_NAME, msg + "\n\n" + "\n".join(result.errors[:15]))
-            self.status_var.set(msg + " A list of every photo and its location is in photo_locations.csv.")
-            if settings.mode is TransferMode.MOVE:
+                msg += f" {len(result.errors)} could not be {'moved' if moving else 'copied'}."
+            if problems:
+                messagebox.showwarning(APP_NAME, msg + "\n\n" + "\n".join(problems[:15]))
+            if result.manifest:
+                msg += f" A list of every photo and where it went is in {result.manifest.name}."
+            if moving:
+                # The photos are no longer where the list says they are, so
+                # clear it; "Refresh preview" shows whatever is left behind.
                 self.session.photos, self.session.plan = [], None
                 self._scanned_source = None
+                self._clear_list()
+            self.status_var.set(msg)
+            self._refresh_buttons()
 
         self.task.start(work, done, self._on_progress)
         self._refresh_buttons()
@@ -841,6 +946,7 @@ class PlaceSorterApp:
             subprocess.Popen(["xdg-open", str(path)])
 
     def _refresh_buttons(self) -> None:
+        """Enable or disable buttons, and show the progress bar, to match what is going on."""
         busy = self.task.running
         if busy and not self.progress.winfo_ismapped():
             self.progress["value"] = 0
@@ -854,6 +960,7 @@ class PlaceSorterApp:
     # ---------- preview ----------
 
     def _show_plan(self, plan: SortPlan) -> None:
+        """Fill the list with one row per folder and, inside it, one per photo."""
         self._show_empty_state(False)
         keep = self._selected_photo_path()
         self.tree.delete(*self.tree.get_children())
@@ -918,6 +1025,7 @@ class PlaceSorterApp:
         return False
 
     def _on_tree_select(self) -> None:
+        """Show the selected row (photo, folder or skipped file) in the preview."""
         sel = self.tree.selection()
         item = self._items.get(sel[0]) if sel else None
         if item is None:
@@ -937,6 +1045,7 @@ class PlaceSorterApp:
 
     @staticmethod
     def _photo_note(p, how: Placement, by_place: bool) -> str:
+        """The short 'Location' / 'Detail' text for a photo's row."""
         if how is Placement.GPS:
             return str(p.location)
         if how is Placement.TIME_MATCH:

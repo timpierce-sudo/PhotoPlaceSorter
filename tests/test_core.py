@@ -1,6 +1,5 @@
 import csv
 import json
-import math
 import os
 import random
 from datetime import datetime, timedelta
@@ -458,3 +457,111 @@ def test_display_path_uses_tilde_for_home():
     from placesorter.gui import display_path
     assert display_path(Path.home() / "Pictures" / "Trip") == "~/Pictures/Trip"
     assert display_path("/Volumes/Card/DCIM") == "/Volumes/Card/DCIM"
+
+
+# ---------- fixes from the code review ----------
+
+def test_second_sort_keeps_first_manifest(tmp_path):
+    """Sorting into the same output twice must not overwrite the first record."""
+    src, out = _library(tmp_path), tmp_path / "out"
+    settings = SortSettings(radius_m=100)
+    for _ in range(2):
+        s = PhotoSortSession()
+        s.scan(src, settings, exclude=out)
+        result = s.apply(out, settings)
+    assert result.manifest == out / "photo_locations (2).csv"
+    assert (out / MANIFEST_CSV).exists() and (out / MANIFEST_GEOJSON).exists()
+    assert (out / "photo_locations (2).geojson").exists()
+    assert len(list(csv.DictReader(open(out / MANIFEST_CSV)))) == 6  # first run untouched
+
+
+def test_failed_sidecar_still_counts_photo(tmp_path, monkeypatch):
+    """A sidecar (.xmp) that fails to copy is a warning; the photo itself was sorted."""
+    src, out = _library(tmp_path), tmp_path / "out"
+    real = FileOrganizer._transfer
+
+    def flaky(self, s, d):
+        if Path(s).suffix == ".xmp":
+            raise OSError("disk full")
+        real(self, s, d)
+
+    monkeypatch.setattr(FileOrganizer, "_transfer", flaky)
+    s = PhotoSortSession()
+    settings = SortSettings(radius_m=100)
+    s.scan(src, settings)
+    result = s.apply(out, settings)
+    assert result.copied == 6 and not result.errors
+    assert len(result.warnings) == 1 and "sidecar" in result.warnings[0]
+    assert len(list(csv.DictReader(open(out / MANIFEST_CSV)))) == 6
+
+
+def test_cancel_before_first_photo_writes_no_manifest(tmp_path):
+    src, out = _library(tmp_path), tmp_path / "out"
+    s = PhotoSortSession()
+    settings = SortSettings()
+    s.scan(src, settings)
+    result = s.apply(out, settings, cancelled=lambda: True)
+    assert result.cancelled and result.done == 0 and result.manifest is None
+    assert not (out / MANIFEST_CSV).exists() and not (out / MANIFEST_GEOJSON).exists()
+
+
+@pytest.mark.parametrize("extra", [["--radius", "0"], ["--radius", "-5"], ["--time-window", "-1"]])
+def test_cli_rejects_bad_numbers(tmp_path, extra):
+    from placesorter.cli import main
+    src = _library(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        main([str(src), str(tmp_path / "out"), "--dry-run", *extra])
+    assert e.value.code == 2
+
+
+def test_cli_rejects_file_as_output(tmp_path, capsys):
+    from placesorter.cli import main
+    src = _library(tmp_path)
+    not_a_folder = tmp_path / "notes.txt"
+    not_a_folder.write_text("hi")
+    with pytest.raises(SystemExit) as e:
+        main([str(src), str(not_a_folder)])
+    assert e.value.code == 2 and "must be a folder" in capsys.readouterr().err
+
+
+def test_demo_library_complete_detects_missing_files(tmp_path):
+    from placesorter import demo
+    folder = demo.make_demo_library(tmp_path / "demo")
+    assert demo.demo_library_complete(folder)
+    (folder / "IMG_4101.jpg").unlink()  # e.g. moved away by an earlier "Move" sort
+    assert not demo.demo_library_complete(folder)
+    assert not demo.demo_library_complete(tmp_path / "nowhere")
+
+
+def test_wheel_units_per_platform_and_tk_version():
+    from placesorter.gui import wheel_units
+    assert wheel_units(2, "darwin", 8.6) == -2          # Tk 8.6 on a Mac: small steps
+    assert wheel_units(-1, "darwin", 8.6) == 1
+    assert wheel_units(120, "darwin", 9.0) == -1        # Tk 9: 120 per notch everywhere
+    assert wheel_units(-240, "win32", 8.6) == 2
+    assert wheel_units(30, "win32", 8.6) == -1          # high-resolution wheels: still move
+    assert wheel_units(0, "darwin", 9.0) == 0
+
+
+def test_plural():
+    from placesorter.gui import plural
+    assert plural(1, "photo") == "1 photo" and plural(0, "folder") == "0 folders"
+
+
+def test_time_window_box_survives_bad_text():
+    """An empty or non-numeric minutes box must not break the app's settings."""
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    try:
+        from placesorter.gui import PlaceSorterApp
+        app = PlaceSorterApp(root)
+        for typed, expected in (("", 30), ("abc", 30), ("0", 1), ("5000", 720), ("45", 45)):
+            root.globalsetvar(app.time_window_var._name, typed)
+            assert app.settings().time_window_min == expected
+            assert app.time_window_var.get() == expected  # the box shows what is used
+    finally:
+        root.destroy()

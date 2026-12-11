@@ -13,7 +13,11 @@ from typing import List, Optional, Tuple
 
 from PIL import Image, ImageOps
 
-from . import exif_reader  # noqa: F401  (registers the HEIC opener when available)
+# Importing exif_reader registers Pillow's HEIC opener (when pillow-heif is
+# installed), so iPhone photos get previews too. Re-exported via __all__.
+from .exif_reader import HEIF_SUPPORTED
+
+__all__ = ["HEIF_SUPPORTED", "ThumbnailCache", "ThumbnailLoader", "make_thumbnail"]
 
 Key = Tuple[str, int]
 
@@ -95,6 +99,7 @@ class ThumbnailLoader:
         return self.cache.get((str(path), size))
 
     def _run(self) -> None:
+        """The worker thread: make thumbnails one at a time, newest request only."""
         while True:
             with self._cond:
                 while not self._pending:
