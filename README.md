@@ -130,3 +130,7 @@ terminal or editor.
 | `placesorter/theme.py` | `apply`, `card` | the light look: colours, fonts, drawn checkboxes and slider |
 | `placesorter/demo.py` | `make_demo_library` | the made-up demo photos |
 | `placesorter/cli.py` | `main` | the command line |
+
+## License
+
+MIT. See [LICENSE](LICENSE).
