@@ -376,7 +376,7 @@ def test_cli_accepts_several_sources(tmp_path, capsys):
     from placesorter.cli import main
     src = _library(tmp_path)
     assert main([str(src / "IMG_1.jpg"), str(src / "card2"), str(tmp_path / "out"), "--dry-run"]) == 0
-    assert capsys.readouterr().out.strip().endswith("2 photos in 1 places")
+    assert capsys.readouterr().out.strip().endswith("2 photos in 1 place")
     with pytest.raises(SystemExit):
         main([str(tmp_path / "nope.jpg"), str(tmp_path / "out"), "--dry-run"])
 
@@ -440,7 +440,8 @@ def test_demo_library_covers_every_case(tmp_path):
     s.scan(folder, SortSettings())
     by_place = s.build_plan(SortSettings())
     assert len(by_place.place_groups) == 6
-    assert sum(g.count(Placement.TIME_MATCH) for g in by_place.groups) == 6   # camera + indoor shots
+    assert sum(g.count(Placement.TIME_MATCH) for g in by_place.groups) == 7   # camera (+ its video) + indoor
+    assert sum(1 for g in by_place.groups for p in g.photos if p.is_video) == 3
     assert len(by_place.no_location_group.photos) == 3
     assert [p.name for p in by_place.unreadable] == ["IMG_4199.jpg"]
     assert len(s.build_plan(SortSettings(radius_m=500)).place_groups) == 5     # museum joins the park
@@ -565,3 +566,134 @@ def test_time_window_box_survives_bad_text():
             assert app.time_window_var.get() == expected  # the box shows what is used
     finally:
         root.destroy()
+
+
+# ---------- videos ----------
+
+from placesorter import video_reader as vr  # noqa: E402
+
+needs_av = pytest.mark.skipif(not vr.VIDEO_SUPPORTED, reason="PyAV not installed")
+
+
+def make_video(path: Path, meta=None, size=(64, 48), rotation=0, seconds=1, fmt=None):
+    """A tiny real video file with the given container metadata."""
+    import av
+    fps = 8
+    with av.open(str(path), "w", format=fmt or ("mov" if path.suffix.lower() == ".mov" else "mp4"),
+                 options={"movflags": "use_metadata_tags"}) as out:
+        out.metadata.update(meta or {})
+        stream = out.add_stream("libx264" if "libx264" in av.codecs_available else "mpeg4", rate=fps)
+        stream.codec_context.width, stream.codec_context.height = size
+        stream.codec_context.pix_fmt = "yuv420p"
+        if rotation:
+            stream.set_display_rotation(rotation)
+        for i in range(seconds * fps):
+            for packet in stream.encode(av.VideoFrame.from_image(Image.new("RGB", size, (i * 20 % 255, 90, 160)))):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+    return path
+
+
+def test_parse_iso6709_and_dates():
+    assert vr.parse_iso6709("+41.8826-087.6226+004.000/") == GeoPoint(41.8826, -87.6226)
+    assert vr.parse_iso6709("-33.8568+151.2153/") == GeoPoint(-33.8568, 151.2153)
+    assert vr.parse_iso6709("+00.0000+000.0000/") is None      # no fix
+    assert vr.parse_iso6709("garbage") is None and vr.parse_iso6709("") is None
+    # Apple's local time wins, and keeps the wall-clock time where it was filmed
+    assert vr.parse_video_date("2026-06-14T15:12:00-0500", "2026-06-14T20:12:00.000000Z") == \
+        datetime(2026, 6, 14, 15, 12)
+    # UTC only: converted to this computer's time zone
+    utc = "2026-06-14T20:12:00.000000Z;2026-06-14T20:12:00.000000Z"
+    expected = datetime(2026, 6, 14, 20, 12, tzinfo=__import__("datetime").timezone.utc).astimezone()
+    assert vr.parse_video_date("", utc) == expected.replace(tzinfo=None)
+    assert vr.parse_video_date("", "1904-01-01T00:00:00.000000Z") is None   # camera without a clock
+    assert vr.parse_video_date("", "") is None
+
+
+def test_duration_and_size_labels():
+    assert vr.format_duration(75.4) == "1:15" and vr.format_duration(3725) == "1:02:05"
+    assert vr.format_duration(None) == ""
+    assert vr.video_size_label(3840, 2160) == "4K" and vr.video_size_label(1080, 1920) == "1080p"
+    assert vr.video_size_label(1280, 720) == "720p" and vr.video_size_label(640, 480) == "640×480"
+
+
+@needs_av
+def test_reads_iphone_video_with_rotation(tmp_path):
+    path = make_video(tmp_path / "IMG_1.MOV", {
+        "com.apple.quicktime.creationdate": "2026-06-14T15:12:00-0500",
+        "com.apple.quicktime.location.ISO6709": "+41.9636-087.6385+004.000/",
+        "com.apple.quicktime.make": "Apple", "com.apple.quicktime.model": "iPhone 15 Pro",
+    }, size=(64, 48), rotation=-90, seconds=2)
+    v = PhotoScanner().read(path)
+    assert v.error is None and v.is_video and v.file_type == "MOV"
+    assert v.taken_at == datetime(2026, 6, 14, 15, 12) and v.date_source == "metadata"
+    assert v.location == GeoPoint(41.9636, -87.6385)
+    assert v.camera == "Apple iPhone 15 Pro"
+    assert (v.width, v.height) == (48, 64)          # filmed upright: shown portrait
+    assert v.duration == pytest.approx(2.0, abs=0.2)
+
+
+@needs_av
+def test_video_without_metadata_and_broken_video(tmp_path):
+    plain = make_video(tmp_path / "clip.mp4")
+    v = PhotoScanner().read(plain)
+    assert v.error is None and v.taken_at is None and v.location is None and v.camera == ""
+    assert v.modified_at is not None                 # so a date sort can still estimate
+    broken = tmp_path / "broken.mov"
+    broken.write_bytes(b"\x00\x00\x00\x18ftypqt  not really a video")
+    assert PhotoScanner().read(broken).error
+
+
+def test_video_listed_as_unreadable_without_pyav(tmp_path, monkeypatch):
+    monkeypatch.setattr(vr, "VIDEO_SUPPORTED", False)
+    (tmp_path / "a.mp4").write_bytes(b"whatever")
+    v = vr.VideoReader().read(tmp_path / "a.mp4")
+    assert v.is_video and "PyAV" in v.error
+
+
+@needs_av
+def test_videos_sort_with_photos(tmp_path):
+    src, out = tmp_path / "src", tmp_path / "out"
+    src.mkdir()
+    t = datetime(2026, 6, 2, 14, 0)
+    make_photo(src / "IMG_1.jpg", 34.05220, -118.24370, t)
+    # a camera video with no GPS, filmed 5 minutes later: joins the photo's place by time
+    utc = t.astimezone().astimezone(__import__("datetime").timezone.utc)
+    make_video(src / "MVI_1.MP4", {"creation_time": utc.strftime("%Y-%m-%dT%H:%M:%S.000000Z"),
+                                   "make": "Canon", "model": "Canon EOS R6"})
+    s = PhotoSortSession()
+    s.scan(src, SortSettings())
+    plan = s.build_plan(SortSettings())
+    assert len(plan.place_groups) == 1 and plan.groups[0].count(Placement.TIME_MATCH) == 1
+    assert plan.summary().startswith("1 photo and 1 video in 1 place")
+    media = s.build_plan(SortSettings(sort_by=SortBy.MEDIA))
+    assert [(g.folder_name(), len(g.photos)) for g in media.groups] == [("Photos", 1), ("Videos", 1)]
+    s.apply(out, SortSettings(sort_by=SortBy.MEDIA))
+    assert (out / "Videos" / "MVI_1.MP4").exists()
+    row = next(r for r in csv.DictReader(open(out / MANIFEST_CSV)) if r["file"] == "MVI_1.MP4")
+    assert row["kind"] == "video" and row["date_source"] == "metadata" and float(row["duration_s"]) > 0
+
+
+@needs_av
+def test_video_thumbnail_is_upright_frame_with_badge(tmp_path):
+    from placesorter.thumbnails import make_thumbnail
+    path = make_video(tmp_path / "v.mov", size=(64, 48), rotation=-90)
+    thumb = make_thumbnail(path, 40)
+    assert thumb.mode == "RGB" and thumb.size == (30, 40)     # portrait, fitted to the box
+    centre = thumb.getpixel((15, 20))
+    assert centre[0] > 200 and centre[1] > 200 and centre[2] > 200  # the white play triangle
+
+
+def test_count_items_wording():
+    from placesorter.models import count_items
+    photo, video = Photo(path=Path("a.jpg")), Photo(path=Path("b.mov"), kind="video")
+    assert count_items([photo]) == "1 photo" and count_items([video]) == "1 video"
+    assert count_items([photo, photo, video]) == "2 photos and 1 video" and count_items([]) == "0 photos"
+
+
+def test_scanner_finds_videos_any_case(tmp_path):
+    for name in ("a.MOV", "b.mp4", "c.M4V", "d.avi", "e.jpg"):
+        (tmp_path / name).write_bytes(b"x")
+    found = [p.name for p in PhotoScanner().find_in(tmp_path)]
+    assert found == ["a.MOV", "b.mp4", "c.M4V", "e.jpg"]

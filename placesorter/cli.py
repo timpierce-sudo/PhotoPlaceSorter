@@ -10,6 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from .models import count_items
 from .organizer import TransferMode
 from .service import PhotoSortSession, SortSettings
 from .sorting import DATE_GRANULARITIES, SortBy
@@ -17,9 +18,10 @@ from .sorting import DATE_GRANULARITIES, SortBy
 
 def _build_parser() -> argparse.ArgumentParser:
     """All the command-line options, with their help text."""
-    ap = argparse.ArgumentParser(description="Group photos into folders by place, date, camera and more (offline).")
+    ap = argparse.ArgumentParser(description="Group photos and videos into folders by place, date, camera "
+                                             "and more (offline).")
     ap.add_argument("sources", type=Path, nargs="+", metavar="SOURCE",
-                    help="folders and/or individual photo files to sort")
+                    help="folders and/or individual photo and video files to sort")
     ap.add_argument("output", type=Path, help="folder to create the sorted folders in")
     ap.add_argument("--sort-by", choices=[s.value for s in SortBy], default="place",
                     help="what to make folders by (default place = GPS distance)")
@@ -62,9 +64,9 @@ def main(argv=None) -> int:
     session.scan(a.sources, settings, exclude=a.output)  # never re-sort an earlier output
     plan = session.build_plan(settings)
     for g in plan.groups:
-        print(f"{g.folder_name()}  ({len(g.photos)} photos)")
+        print(f"{g.folder_name()}  ({count_items(g.photos)})")
     for p in plan.unreadable:
-        print(f"  skipped (unreadable): {p.path}")
+        print(f"  skipped (unreadable): {p.path}  [{p.error}]")
     print(plan.summary())
     if a.dry_run:
         return 0

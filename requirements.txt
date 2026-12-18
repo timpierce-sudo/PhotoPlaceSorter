@@ -1,2 +1,3 @@
 Pillow>=10.1
 pillow-heif>=0.16   # iPhone HEIC photos (optional, but recommended)
+av>=19              # PyAV: reads videos (MP4, MOV) and makes their previews; brings its own FFmpeg

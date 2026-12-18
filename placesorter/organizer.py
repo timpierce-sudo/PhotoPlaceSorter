@@ -1,4 +1,4 @@
-"""Copies or moves photos into one folder per group and writes a manifest.
+"""Copies or moves photos and videos into one folder per group and writes a manifest.
 
 The organizer only carries out a finished :class:`SortPlan`; it never decides
 where a photo belongs. It never overwrites anything: a photo whose name is
@@ -146,12 +146,12 @@ class FileOrganizer:
 
     @staticmethod
     def _row(group: PhotoGroup, photo: Photo, dest: Path) -> dict:
-        """One line of the CSV manifest: where a photo went and why."""
+        """One line of the CSV manifest: where a photo or video went and why."""
         loc = photo.location
         center = group.center
         how = group.placements[photo.path]
-        if photo.date_source == "exif":
-            date_source = "exif"
+        if photo.date_source:            # "exif" for photos, "metadata" for videos
+            date_source = photo.date_source
         elif how is Placement.ESTIMATED:
             date_source = "file modified"
         else:
@@ -166,9 +166,11 @@ class FileOrganizer:
             "camera": photo.camera,
             "placed_by": how.value,
             "group": group.folder_name(),
+            "kind": photo.kind,
             "file_type": photo.file_type,
             "width": photo.width or "",
             "height": photo.height or "",
+            "duration_s": f"{photo.duration:.1f}" if photo.duration is not None else "",
             "date_source": date_source,
             "place_center_lat": f"{center.latitude:.7f}" if center else "",
             "place_center_lon": f"{center.longitude:.7f}" if center else "",

@@ -1,9 +1,10 @@
 # Photo Place Sorter
 
-Sort a pile of photos into folders by **where** they were taken, or by date,
-camera, file type, orientation or size. It's a small desktop app for macOS,
-Windows and Linux, and it works completely offline: no map service and no
-account, and your photos never leave your computer.
+Sort a pile of photos and videos into folders by **where** they were taken,
+or by date, camera, photo-or-video, file type, orientation or size. It's a
+small desktop app for macOS, Windows and Linux, and it works completely
+offline: no map service and no account, and your files never leave your
+computer.
 
 ![Photo Place Sorter sorting a weekend of photos by place, then by date and camera](docs/images/demo.gif)
 
@@ -29,9 +30,9 @@ python3 -m venv .venv
 ```
 
 `--demo` opens the app on a made-up "weekend in Chicago": about 30 drawn
-pictures with realistic metadata. It includes iPhone photos with GPS, a camera
-without GPS, indoor shots with no GPS fix, screenshots with no metadata and one
-damaged file. Without `--demo`, press **Try demo photos** in the empty window.
+pictures and 3 short videos with realistic metadata. It includes iPhone photos
+and videos with GPS, a camera without GPS, indoor shots with no GPS fix,
+screenshots with no metadata and one damaged file. Without `--demo`, press **Try demo photos** in the empty window.
 Nothing is copied until you press **Sort photos into folders**.
 
 On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
@@ -47,21 +48,28 @@ On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
   camera, a shot indoors or a screenshot, joins the GPS photo taken closest
   in time, within a window you choose (30 minutes by default). Anything left
   over goes to `No GPS location`.
+- **Sorts videos too.** MP4, MOV and M4V files are read like photos: when
+  and where they were filmed (iPhone and Android GPS), the camera, the length
+  and the resolution. They sort alongside your photos, and a video without
+  GPS joins the photo taken closest in time, just like a photo would.
 - **Sorts by other metadata too:** date taken (per day, month or year),
-  camera or phone, file type, orientation and image size. See
+  camera or phone, photo or video, file type, orientation and size. See
   [Sort options](#sort-options).
 - **Lets you look before anything moves.** Click a folder to see thumbnails
   of what will go in it. Click a photo to see it large, with its date,
-  location, camera, size and why it was put there. Double-click to open it.
+  location, camera, size and why it was put there. Videos show a frame with
+  a play button and their length. Double-click to open or play it.
 - **Takes a folder or just the photos you pick.** Use **Choose folder…** or
   **Choose files…** (hold ⌘ or Shift to select several).
 - **Is careful with your files.** It copies by default (or moves, if you
   choose), never overwrites anything (`IMG_0001 (2).jpg`), and keeps `.xmp`
   and `.aae` edit files with their photo.
-- **Leaves a record.** `photo_locations.csv` lists every photo, its folder,
+- **Leaves a record.** `photo_locations.csv` lists every file, its folder,
   coordinates, date and how it was placed, and `photo_locations.geojson`
   opens in QGIS, Google Earth or geojson.io.
-- Reads JPEG, HEIC (iPhone), PNG, TIFF and WebP.
+- Reads JPEG, HEIC (iPhone), PNG, TIFF and WebP photos, and MP4, MOV and M4V
+  videos. Videos are read with [PyAV](https://pyav.basswood-io.com/), which
+  brings its own copy of FFmpeg, so there is nothing else to install.
 
 | Click a photo to see it and its details | Or sort by date, camera, type, orientation or size |
 |---|---|
@@ -71,14 +79,15 @@ On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
 
 Pick one in **Sort into folders by** (or `--sort-by` on the command line).
 
-| Choice | `--sort-by` | Folders | Photos missing that information |
+| Choice | `--sort-by` | Folders | Files missing that information |
 |---|---|---|---|
 | Place (GPS distance) | `place` (default) | `Place 01 - 2026-06-13 - 41.88277, -87.62256` | matched by time, otherwise `No GPS location` |
+| Photo or video | `media` | `Photos`, `Videos` | always known |
 | Date taken | `date` | `2026-06-13`, or `2026-06` / `2026` with `--date-by month\|year` | dated by the file's modified date and marked *estimated*; with that turned off (`--no-file-date`) they go to `Unknown date` |
 | Camera / phone | `camera` | `Apple iPhone 15 Pro` | `Unknown camera` |
-| File type | `type` | `JPEG`, `HEIC`, `PNG` … | always known, read from the file |
-| Orientation | `orientation` | `Landscape`, `Portrait`, `Square` | always known; sideways photos count the way they're shown |
-| Image size | `size` | `Small (under 2 MP)` … `Very large (20+ MP)` | always known |
+| File type | `type` | `JPEG`, `HEIC`, `PNG`, `MOV`, `MP4` … | always known, read from the file |
+| Orientation | `orientation` | `Landscape`, `Portrait`, `Square` | always known; sideways photos and videos count the way they're shown |
+| Size (resolution) | `size` | `Small (under 2 MP)` … `Very large (20+ MP)` | always known; a 1080p video is about 2 MP, 4K about 8 MP |
 
 Place folders are numbered in the order the places were first visited. The
 date comes from EXIF DateTimeOriginal, then DateTimeDigitized, then DateTime.
@@ -110,7 +119,7 @@ Windows (in PowerShell, from this folder):
 ```powershell
 py -m venv .venv
 .venv\Scripts\pip install -r requirements.txt pyinstaller pyinstaller-hooks-contrib
-.venv\Scripts\pyinstaller --noconfirm --windowed --name "Photo Place Sorter" --collect-all pillow_heif run.py
+.venv\Scripts\pyinstaller --noconfirm --windowed --name "Photo Place Sorter" --collect-all pillow_heif --collect-all av run.py
 ```
 
 ## Development
@@ -128,15 +137,16 @@ terminal or editor.
 | File | Class(es) | Job |
 |---|---|---|
 | `placesorter/models.py` | `GeoPoint`, `Photo`, `PhotoGroup`, `SortPlan` | data, haversine distance, folder names |
-| `placesorter/exif_reader.py` | `ExifReader`, `PhotoScanner` | read GPS, date, camera and size; find image files |
+| `placesorter/exif_reader.py` | `ExifReader`, `PhotoScanner` | read GPS, date, camera and size from photos; find photo and video files |
+| `placesorter/video_reader.py` | `VideoReader`, `video_frame` | read date, GPS, camera, size and length from videos; grab preview frames |
 | `placesorter/clustering.py` | `DistanceClusterer`, `TimeMatchPolicy`, `KeepSeparatePolicy`, `PhotoGrouper` | group by distance, place no-GPS photos |
-| `placesorter/sorting.py` | `SortBy`, `DateKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `KeyGrouper` | group by date, camera, type, orientation or size |
+| `placesorter/sorting.py` | `SortBy`, `MediaKey`, `DateKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `KeyGrouper` | group by photo/video, date, camera, type, orientation or size |
 | `placesorter/organizer.py` | `FileOrganizer` | copy/move files, write CSV + GeoJSON |
 | `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the window and the command line |
-| `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache` | preview images, made in the background |
+| `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache`, `add_play_badge` | preview images (and video frames), made in the background |
 | `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel` | the window |
 | `placesorter/theme.py` | `apply`, `card` | the light look: colours, fonts, drawn checkboxes and slider |
-| `placesorter/demo.py` | `make_demo_library` | the made-up demo photos |
+| `placesorter/demo.py` | `make_demo_library` | the made-up demo photos and videos |
 | `placesorter/cli.py` | `main` | the command line |
 
 ## License

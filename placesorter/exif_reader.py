@@ -1,4 +1,4 @@
-"""Reads GPS position and capture time from image files, fully offline."""
+"""Reads GPS position and capture time from photos (and, via video_reader, videos), fully offline."""
 from __future__ import annotations
 
 import math
@@ -10,6 +10,7 @@ from typing import Callable, Iterable, Iterator, List, Optional, Sequence, Union
 from PIL import ExifTags, Image
 
 from .models import GeoPoint, Photo
+from .video_reader import VIDEO_EXTENSIONS, VideoReader
 
 try:  # optional HEIC/HEIF (iPhone) support
     import pillow_heif  # type: ignore
@@ -20,6 +21,7 @@ except Exception:  # pragma: no cover - depends on install
     HEIF_SUPPORTED = False
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".heic", ".heif", ".png", ".tif", ".tiff", ".webp"}
+MEDIA_EXTENSIONS = IMAGE_EXTENSIONS | VIDEO_EXTENSIONS  # everything the scanner picks up
 
 _GPS_LAT_REF, _GPS_LAT, _GPS_LON_REF, _GPS_LON = 1, 2, 3, 4
 _TAG_DATETIME = 306            # IFD0 DateTime (last modified, fallback)
@@ -144,15 +146,23 @@ class ExifReader:
 
 
 class PhotoScanner:
-    """Finds image files in a folder and reads each one."""
+    """Finds photo and video files in a folder and reads each one."""
 
-    def __init__(self, reader: Optional[ExifReader] = None, extensions: Iterable[str] = IMAGE_EXTENSIONS):
+    def __init__(self, reader: Optional[ExifReader] = None, extensions: Iterable[str] = MEDIA_EXTENSIONS,
+                 video_reader: Optional[VideoReader] = None):
         self.reader = reader or ExifReader()
+        self.video_reader = video_reader or VideoReader()
         self.extensions = {e.lower() for e in extensions}
+
+    def read(self, path: Path) -> Photo:
+        """Read one file with the reader that suits it (video or photo)."""
+        if Path(path).suffix.lower() in VIDEO_EXTENSIONS:
+            return self.video_reader.read(path)
+        return self.reader.read(path)
 
     def find_images(self, folder: Path, recursive: bool = True,
                     exclude: Optional[Path] = None) -> List[Path]:
-        """Image files in ``folder`` (and its subfolders), skipping hidden ones and ``exclude``."""
+        """Photo and video files in ``folder`` (and subfolders), skipping hidden ones and ``exclude``."""
         folder = Path(folder)
         exclude = Path(exclude).resolve() if exclude else None
         found: List[Path] = []
@@ -169,7 +179,7 @@ class PhotoScanner:
 
     def find_in(self, sources: Union[Path, Sequence[Path]], recursive: bool = True,
                 exclude: Optional[Path] = None) -> List[Path]:
-        """Images in any mix of folders and individual files, without duplicates."""
+        """Photos and videos in any mix of folders and individual files, without duplicates."""
         if isinstance(sources, (str, Path)):
             sources = [sources]
         seen, found = set(), []
@@ -201,6 +211,6 @@ class PhotoScanner:
         for i, p in enumerate(paths, 1):
             if cancelled and cancelled():
                 return
-            yield self.reader.read(p)
+            yield self.read(p)
             if progress:
                 progress(i, total)

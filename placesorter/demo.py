@@ -8,6 +8,10 @@ every case the app handles: an iPhone with GPS (JPEG and HEIC), a camera with
 no GPS whose photos are matched by time, indoor shots without a GPS fix,
 screenshots and scans with no metadata at all, portrait and landscape, small
 to large files, and one damaged file. Places are public landmarks.
+
+There are short videos too (when PyAV is installed): iPhone MOV files with GPS,
+one filmed upright (stored sideways, like a real phone does), and a camera MP4
+without GPS that is matched by time.
 """
 from __future__ import annotations
 
@@ -24,6 +28,7 @@ from typing import Callable, List, Optional, Tuple
 from PIL import ExifTags, Image, ImageDraw, ImageFilter
 
 from .exif_reader import HEIF_SUPPORTED
+from .video_reader import VIDEO_SUPPORTED
 
 DEMO_FOLDER_NAME = "Chicago weekend"
 DAMAGED_NAME = "IMG_4199.jpg"  # a broken file, to show how unreadable photos are skipped
@@ -183,8 +188,8 @@ class DemoShot:
     when: datetime
     camera: Optional[Tuple[str, str]] = IPHONE   # None: no EXIF at all
     place: Optional[Tuple[float, float]] = None  # None: no GPS
-    size: Tuple[int, int] = (2016, 1512)
-    fmt: str = "JPEG"
+    size: Tuple[int, int] = (2016, 1512)        # as shown (portrait videos are stored sideways)
+    fmt: str = "JPEG"                            # JPEG, HEIF, PNG, or MOV / MP4 for videos
 
 
 MILLENNIUM_PARK = (41.88265, -87.62260)
@@ -206,6 +211,7 @@ def demo_shots() -> List[DemoShot]:
         DemoShot("IMG_4103.jpg", "city", t(sat, 9, 21), place=MILLENNIUM_PARK, size=(1512, 2016)),
         DemoShot("IMG_4104.jpg", "park", t(sat, 9, 30), place=MILLENNIUM_PARK),
         DemoShot("_MG_0211.jpg", "city", t(sat, 9, 25), camera=CAMERA, size=(4800, 3200)),
+        DemoShot("IMG_4105.MOV", "city", t(sat, 9, 27), place=MILLENNIUM_PARK, size=(1920, 1080), fmt="MOV"),
         DemoShot("_MG_0214.jpg", "city", t(sat, 9, 38), camera=CAMERA, size=(4800, 3200)),
         # Art Institute next door (~350 m): one GPS fix, indoors no fix
         DemoShot("IMG_4110.jpg", "city", t(sat, 10, 28), place=ART_INSTITUTE),
@@ -218,6 +224,7 @@ def demo_shots() -> List[DemoShot]:
         DemoShot("IMG_4122.jpg", "pier", t(sat, 13, 26), place=NAVY_PIER, size=(1512, 2016)),
         DemoShot("IMG_4123.jpg", "pier", t(sat, 13, 48), place=NAVY_PIER),
         DemoShot("_MG_0230.jpg", "pier", t(sat, 13, 40), camera=CAMERA, size=(4800, 3200)),
+        DemoShot("IMG_4124.MOV", "pier", t(sat, 13, 35), place=NAVY_PIER, size=(1080, 1920), fmt="MOV"),
         DemoShot("Screenshot 2026-06-13 at 13.32.png", "map", t(sat, 13, 32), camera=None,
                  size=(590, 1278), fmt="PNG"),
         # Sunday: zoo, beach, skyline at night
@@ -230,11 +237,14 @@ def demo_shots() -> List[DemoShot]:
         DemoShot("IMG_4152.jpg", "beach", t(sun, 15, 31), place=MONTROSE_BEACH, size=(1512, 2016)),
         DemoShot("IMG_4153.heic", "beach", t(sun, 15, 47), place=MONTROSE_BEACH, fmt="HEIF"),
         DemoShot("_MG_0251.jpg", "beach", t(sun, 15, 20), camera=CAMERA, size=(4800, 3200)),
+        DemoShot("MVI_0252.MP4", "beach", t(sun, 15, 24), camera=CAMERA, size=(1920, 1080), fmt="MP4"),
         DemoShot("IMG_4160.jpg", "night", t(sun, 20, 41), place=NORTH_AVE_BEACH),
         DemoShot("IMG_4161.jpg", "night", t(sun, 20, 44), place=NORTH_AVE_BEACH),
         DemoShot("Scan - parking receipt.png", "receipt", t(sun, 21, 5), camera=None,
                  size=(1000, 1400), fmt="PNG"),
     ]
+    if not VIDEO_SUPPORTED:  # no video writer: leave the videos out
+        shots = [s for s in shots if s.fmt not in VIDEO_FORMATS]
     if not HEIF_SUPPORTED:  # no HEIC writer: same photos as JPEG
         shots = [DemoShot(s.name.replace(".heic", ".jpg"), s.scene, s.when, s.camera, s.place, s.size, "JPEG")
                  if s.fmt == "HEIF" else s for s in shots]
@@ -265,17 +275,77 @@ def _exif(shot: DemoShot, rng: random.Random) -> Image.Exif:
     return exif
 
 
+VIDEO_FORMATS = ("MOV", "MP4")
+VIDEO_SECONDS, VIDEO_FPS = 4, 12  # short and low frame rate: quick to make, tiny files
+
+
+def _write_video(path: Path, shot: DemoShot, rng: random.Random) -> None:
+    """A few seconds of slow pan across the scene, with phone- or camera-style metadata."""
+    import av  # only needed here; the caller checks VIDEO_SUPPORTED
+    from datetime import timezone
+
+    w, h = shot.size
+    portrait = h > w
+    # Draw a scene a bit wider than the frame, then pan across it.
+    scene = SCENES[shot.scene](rng, 800 if not portrait else 600, 600 if not portrait else 800)
+    wide = scene.resize((int(w * 1.25), h), Image.BICUBIC).filter(ImageFilter.SMOOTH)
+
+    fmt = "mov" if shot.fmt == "MOV" else "mp4"
+    options = {"movflags": "use_metadata_tags"}  # keep custom tags such as make, model, Apple's keys
+    with av.open(str(path), "w", format=fmt, options=options) as out:
+        # creation_time is UTC; write the shot's local time as UTC so it reads back the same here.
+        utc = shot.when.astimezone().astimezone(timezone.utc)
+        out.metadata["creation_time"] = utc.strftime("%Y-%m-%dT%H:%M:%S.000000Z")
+        make, model = shot.camera
+        if shot.fmt == "MOV":  # iPhone: Apple's keys, with local time and ISO 6709 GPS
+            local = shot.when.astimezone()
+            out.metadata["com.apple.quicktime.creationdate"] = local.strftime("%Y-%m-%dT%H:%M:%S%z")
+            out.metadata["com.apple.quicktime.make"] = make
+            out.metadata["com.apple.quicktime.model"] = model
+            if shot.place:
+                lat = shot.place[0] + rng.uniform(-0.0003, 0.0003)
+                lon = shot.place[1] + rng.uniform(-0.0004, 0.0004)
+                out.metadata["com.apple.quicktime.location.ISO6709"] = f"{lat:+08.4f}{lon:+09.4f}+004.000/"
+        else:  # a camera: plain make/model, no GPS
+            out.metadata["make"], out.metadata["model"] = make, model
+
+        stream = out.add_stream("libx264" if "libx264" in av.codecs_available else "mpeg4", rate=VIDEO_FPS)
+        # Phones store upright video sideways plus "turn it 90°"; do the same.
+        stored_w, stored_h = (h, w) if portrait else (w, h)
+        stream.codec_context.width, stream.codec_context.height = stored_w, stored_h
+        stream.codec_context.pix_fmt = "yuv420p"
+        stream.codec_context.options = {"preset": "ultrafast"}
+        if portrait:
+            stream.set_display_rotation(-90)  # shown turned 90° clockwise
+        frames = VIDEO_SECONDS * VIDEO_FPS
+        for i in range(frames):
+            x = int((wide.width - w) * i / max(1, frames - 1))
+            frame = wide.crop((x, 0, x + w, h))
+            if portrait:
+                frame = frame.rotate(90, expand=True)  # stored sideways
+            for packet in stream.encode(av.VideoFrame.from_image(frame)):
+                out.mux(packet)
+        for packet in stream.encode():
+            out.mux(packet)
+
+
 def make_demo_library(folder: Path, progress: Optional[Callable[[int, int], None]] = None) -> Path:
-    """Write the demo photos into ``folder`` (created if needed) and return it."""
+    """Write the demo photos and videos into ``folder`` (created if needed) and return it."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     shots = demo_shots()
     for i, shot in enumerate(shots, 1):
         rng = random.Random(shot.name)
+        path = folder / shot.name
+        if shot.fmt in VIDEO_FORMATS:
+            _write_video(path, shot, rng)
+            os.utime(path, (shot.when.timestamp(),) * 2)
+            if progress:
+                progress(i, len(shots))
+            continue
         w, h = shot.size
         base = SCENES[shot.scene](rng, 800 if w >= h else 600, 600 if w >= h else 800)
         img = base.resize((w, h), Image.BICUBIC).filter(ImageFilter.SMOOTH)
-        path = folder / shot.name
         if shot.camera is None:
             img.save(path, shot.fmt)
         elif shot.fmt == "HEIF":

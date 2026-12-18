@@ -11,11 +11,12 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 
 # Importing exif_reader registers Pillow's HEIC opener (when pillow-heif is
 # installed), so iPhone photos get previews too. Re-exported via __all__.
 from .exif_reader import HEIF_SUPPORTED
+from .video_reader import format_duration, is_video, video_duration, video_frame
 
 __all__ = ["HEIF_SUPPORTED", "ThumbnailCache", "ThumbnailLoader", "make_thumbnail"]
 
@@ -23,7 +24,10 @@ Key = Tuple[str, int]
 
 
 def make_thumbnail(path: Path, max_size: int) -> Image.Image:
-    """The photo shrunk to fit a ``max_size`` square, turned upright, as RGB."""
+    """The photo (or a frame of the video) shrunk to fit a ``max_size`` square, upright, as RGB."""
+    if is_video(path):
+        frame = video_frame(path, max_size).convert("RGB")
+        return add_play_badge(frame, format_duration(video_duration(path)))
     with Image.open(path) as img:
         # Ask the decoder for no more than the box we fill. JPEG then decodes at a
         # reduced scale, and HEIC uses the small preview iPhones embed in the file
@@ -41,6 +45,26 @@ def make_thumbnail(path: Path, max_size: int) -> Image.Image:
         if img.mode not in ("RGB", "RGBA"):
             img = img.convert("RGBA" if "A" in img.getbands() else "RGB")
         return img.copy()
+
+
+def add_play_badge(img: Image.Image, text: str = "") -> Image.Image:
+    """Mark a video frame as a video: a round play button, and its length in the corner."""
+    img = img.copy()
+    w, h = img.size
+    draw = ImageDraw.Draw(img, "RGBA")
+    r = max(8, min(w, h) // 6)                       # play button scales with the picture
+    cx, cy = w // 2, h // 2
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(0, 0, 0, 120))
+    t = r * 0.45                                     # the triangle, nudged right to look centred
+    draw.polygon([(cx - t * 0.7, cy - t), (cx - t * 0.7, cy + t), (cx + t, cy)], fill=(255, 255, 255, 235))
+    if text:
+        left, top, right, bottom = draw.textbbox((0, 0), text)
+        tw, th = right - left, bottom - top
+        pad = 3
+        box = [w - tw - 2 * pad - 4, h - th - 2 * pad - 4, w - 4, h - 4]
+        draw.rounded_rectangle(box, radius=3, fill=(0, 0, 0, 150))
+        draw.text((box[0] + pad - left, box[1] + pad - top), text, fill=(255, 255, 255, 255))
+    return img
 
 
 class ThumbnailCache:

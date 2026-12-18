@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
 EARTH_RADIUS_M = 6_371_008.8  # mean Earth radius (IUGG), metres
 
@@ -68,7 +68,11 @@ class Placement(Enum):
 
 @dataclass
 class Photo:
-    """One image file and the facts we read from it."""
+    """One photo or video file and the facts we read from it.
+
+    Videos use the same class (``kind == "video"``) so that every grouping and
+    sorting rule works on both without special cases.
+    """
 
     path: Path
     location: Optional[GeoPoint] = None
@@ -79,7 +83,9 @@ class Photo:
     width: Optional[int] = None           # as displayed (EXIF rotation applied)
     height: Optional[int] = None
     modified_at: Optional[datetime] = None  # file system modified time
-    date_source: str = ""                 # "exif" when taken_at came from metadata
+    date_source: str = ""                 # "exif" (photo) or "metadata" (video) when taken_at was recorded
+    kind: str = "photo"                   # "photo" or "video"
+    duration: Optional[float] = None      # videos: length in seconds
 
     @property
     def name(self) -> str:
@@ -88,6 +94,23 @@ class Photo:
     @property
     def has_gps(self) -> bool:
         return self.location is not None
+
+    @property
+    def is_video(self) -> bool:
+        return self.kind == "video"
+
+
+def count_items(items: Iterable[Photo]) -> str:
+    """'28 photos', '1 video', or '28 photos and 3 videos'."""
+    items = list(items)
+    videos = sum(1 for p in items if p.is_video)
+    photos = len(items) - videos
+    parts = []
+    if photos or not videos:
+        parts.append(f"{photos} photo{'' if photos == 1 else 's'}")
+    if videos:
+        parts.append(f"{videos} video{'' if videos == 1 else 's'}")
+    return " and ".join(parts)
 
 
 @dataclass
@@ -165,12 +188,16 @@ class SortPlan:
     def photo_count(self) -> int:
         return sum(len(g.photos) for g in self.groups)
 
+    def item_count_text(self) -> str:
+        """'28 photos', or '28 photos and 3 videos' when there are videos."""
+        return count_items(p for g in self.groups for p in g.photos)
+
     def summary(self) -> str:
         """One line for the status bar, e.g. '29 photos in 6 places, 6 placed by time'."""
         nl = self.no_location_group
         if self.sort_by != "place":
             n = len(self.place_groups)
-            parts = [f"{self.photo_count} photos in {n} folder{'' if n == 1 else 's'}"]
+            parts = [f"{self.item_count_text()} in {n} folder{'' if n == 1 else 's'}"]
             estimated = sum(g.count(Placement.ESTIMATED) for g in self.groups)
             if estimated:
                 parts.append(f"{estimated} dated from file (estimated)")
@@ -180,7 +207,8 @@ class SortPlan:
                 parts.append(f"{len(self.unreadable)} unreadable")
             return ", ".join(parts)
         matched = sum(g.count(Placement.TIME_MATCH) for g in self.groups)
-        parts = [f"{self.photo_count} photos in {len(self.place_groups)} places"]
+        n = len(self.place_groups)
+        parts = [f"{self.item_count_text()} in {n} place{'' if n == 1 else 's'}"]
         if matched:
             parts.append(f"{matched} placed by time")
         if nl:

@@ -15,12 +15,13 @@ from typing import Callable, Dict, List, Optional, Tuple
 from . import APP_NAME, __version__
 from . import theme
 from . import demo
-from .exif_reader import IMAGE_EXTENSIONS
-from .models import Photo, PhotoGroup, Placement, SortPlan
+from .exif_reader import IMAGE_EXTENSIONS, MEDIA_EXTENSIONS
+from .models import Photo, PhotoGroup, Placement, SortPlan, count_items
 from .organizer import SortResult, TransferMode
 from .service import PhotoSortSession, SortSettings
 from .sorting import DATE_GRANULARITIES, SortBy
 from .thumbnails import ThumbnailLoader
+from .video_reader import VIDEO_EXTENSIONS, format_duration, video_size_label
 
 try:  # Pillow's Tk bridge; previews are simply hidden if it's missing
     from PIL import ImageTk
@@ -118,7 +119,7 @@ PLACEMENT_TEXT = {
 
 def photo_detail_rows(photo: Photo, group: Optional[PhotoGroup] = None,
                       how: Optional[Placement] = None) -> List[Tuple[str, str]]:
-    """(label, value) facts shown under a photo's preview."""
+    """(label, value) facts shown under a photo's or video's preview."""
     if photo.taken_at:
         taken = photo.taken_at.strftime("%Y-%m-%d %H:%M")
     elif photo.modified_at:
@@ -127,9 +128,14 @@ def photo_detail_rows(photo: Photo, group: Optional[PhotoGroup] = None,
         taken = "unknown"
     size = ""
     if photo.width and photo.height:
-        size = f"{photo.width} × {photo.height} ({photo.width * photo.height / 1e6:.1f} MP)"
-    rows = [
-        ("Taken", taken),
+        if photo.is_video:  # '1080p (1920 × 1080)'
+            size = f"{video_size_label(photo.width, photo.height)} ({photo.width} × {photo.height})"
+        else:               # '4032 × 3024 (12.2 MP)'
+            size = f"{photo.width} × {photo.height} ({photo.width * photo.height / 1e6:.1f} MP)"
+    rows = [("Taken", taken)]
+    if photo.is_video and photo.duration is not None:
+        rows.append(("Length", format_duration(photo.duration)))
+    rows += [
         ("Location", str(photo.location) if photo.location else "no GPS"),
         ("Camera", photo.camera or "unknown"),
         ("File", " · ".join(b for b in (photo.file_type, size) if b) or "unknown"),
@@ -155,7 +161,7 @@ def split_folder_name(name: str) -> Tuple[str, str]:
 
 
 class PreviewPanel(ttk.Frame):
-    """Right-hand panel: a large preview of one photo, or thumbnails of a folder."""
+    """Right-hand panel: a large preview of one photo or video, or thumbnails of a folder."""
 
     BIG = 280          # px, longest side of a single-photo preview
     THUMB = 88         # px, folder thumbnails
@@ -212,7 +218,7 @@ class PreviewPanel(ttk.Frame):
 
     # ---- what to show ----
 
-    def show_nothing(self, text: str = "Click a photo to see it here, or click a folder "
+    def show_nothing(self, text: str = "Click a photo or video to see it here, or click a folder "
                                        "to see thumbnails of what will go in it.") -> None:
         self._reset()
         self.eyebrow.configure(text="PREVIEW")
@@ -221,10 +227,11 @@ class PreviewPanel(ttk.Frame):
         self.empty.pack(anchor="w")
 
     def show_photo(self, photo: Photo, group: Optional[PhotoGroup], how: Optional[Placement]) -> None:
-        """One photo, large, with its details and where it will go."""
+        """One photo or video, large, with its details and where it will go."""
         self._reset()
         self._current = photo.path
-        self.eyebrow.configure(text="PHOTO")
+        self.eyebrow.configure(text="VIDEO" if photo.is_video else "PHOTO")
+        self.open_btn.configure(text="Play video" if photo.is_video else "Open photo")
         self.title.configure(text=photo.name)
         self.subtitle.configure(text=f"Goes to: {group.folder_name()}" if group else "")
         self.image.configure(text="Loading preview…", image="")
@@ -235,13 +242,13 @@ class PreviewPanel(ttk.Frame):
         self._load([(photo.path, self.BIG, self.image)])
 
     def show_group(self, group: PhotoGroup) -> None:
-        """A folder: its name, photo count, and thumbnails of the first photos."""
+        """A folder: its name, how many files, and thumbnails of the first ones."""
         self._reset()
         n = len(group.photos)
         head, rest = split_folder_name(group.folder_name())
         self.eyebrow.configure(text="FOLDER")
         self.title.configure(text=head)
-        bits = [plural(n, "photo")]
+        bits = [count_items(group.photos)]
         if rest:
             bits.append(rest)
         elif group.first_taken:
@@ -413,12 +420,14 @@ class PreviewPanel(ttk.Frame):
 
 
 SORT_HINTS = {
+    SortBy.MEDIA: "A “Photos” folder and a “Videos” folder (MP4, MOV and M4V).",
     SortBy.CAMERA: "One folder per camera or phone model. Photos that don't record one "
                    "(screenshots, edited copies) go to “Unknown camera”.",
     SortBy.FILE_TYPE: "One folder per file type: JPEG, HEIC, PNG and so on.",
     SortBy.ORIENTATION: "Landscape, Portrait and Square folders. Photos taken sideways are "
                         "counted the way they're shown.",
-    SortBy.SIZE: "Folders by resolution, from Small (under 2 MP) to Very large (20+ MP).",
+    SortBy.SIZE: "Folders by resolution, from Small (under 2 MP) to Very large (20+ MP). "
+                 "A 1080p video is about 2 MP, a 4K video about 8 MP.",
 }
 
 
@@ -462,7 +471,7 @@ class PlaceSorterApp:
         self.sort_by_var = tk.StringVar(value=SortBy.PLACE.label)
         self.date_by_var = tk.StringVar(value="day")
         self.use_file_date_var = tk.BooleanVar(value=True)
-        self.status_var = tk.StringVar(value="Choose a folder of photos to start, or try the demo photos.")
+        self.status_var = tk.StringVar(value="Choose a folder of photos and videos to start, or try the demo.")
         self._set_radius_m(100)
         self._update_radius_text()
         self.radius_var.trace_add("write", lambda *_: self._on_radius_changed())
@@ -570,7 +579,7 @@ class PlaceSorterApp:
         words = ttk.Frame(header)
         words.pack(side=tk.LEFT)
         ttk.Label(words, text=APP_NAME, style="Title.TLabel").pack(anchor="w")
-        ttk.Label(words, text="Sort photos into folders by place, date, camera and more. "
+        ttk.Label(words, text="Sort photos and videos into folders by place, date, camera and more. "
                               "Everything stays on your computer.", style="Hint.TLabel").pack(anchor="w")
         ttk.Label(header, text=f"v{__version__}  ·  works offline", style="Hint.TLabel").pack(side=tk.RIGHT)
         tk.Frame(self.root, height=1, background=theme.BORDER).pack(fill=tk.X)
@@ -578,9 +587,9 @@ class PlaceSorterApp:
     def _build_step_photos(self, parent) -> tk.Frame:
         """Card 1: what to sort, where to put it, copy or move."""
         outer, box = theme.card(parent, padding=16)
-        theme.step_heading(box, 1, "Choose photos", self.fonts).grid(row=0, column=0, columnspan=3,
+        theme.step_heading(box, 1, "Choose photos and videos", self.fonts).grid(row=0, column=0, columnspan=3,
                                                                       sticky="w", pady=(0, 10))
-        ttk.Label(box, text="Photos to sort", style="Key.TLabel").grid(row=1, column=0, columnspan=3, sticky="w")
+        ttk.Label(box, text="Folder or files to sort", style="Key.TLabel").grid(row=1, column=0, columnspan=3, sticky="w")
         ttk.Entry(box, textvariable=self.source_var).grid(row=2, column=0, columnspan=3, sticky="ew", pady=(2, 6))
         pick = ttk.Frame(box)
         pick.grid(row=3, column=0, columnspan=3, sticky="ew")
@@ -667,8 +676,8 @@ class PlaceSorterApp:
         """The folder/photo list, and the message shown while it is empty."""
         cols = ("photos", "dates", "center", "spread")
         self.tree = ttk.Treeview(parent, columns=cols, show="tree headings")
-        self.tree.heading("#0", text="Folder / photo", anchor="w")
-        self.tree.heading("photos", text="Photos")
+        self.tree.heading("#0", text="Folder / file", anchor="w")
+        self.tree.heading("photos", text="Files")
         self.tree.heading("dates", text="Taken", anchor="w")
         self.tree.heading("center", text="Location", anchor="w")
         self.tree.heading("spread", text="Spread", anchor="e")
@@ -696,15 +705,15 @@ class PlaceSorterApp:
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=1, pady=1)
 
         self.empty_state = empty = ttk.Frame(parent, padding=24)
-        ttk.Label(empty, text="No photos yet", style="Section.TLabel").pack()
-        ttk.Label(empty, text="Choose a folder or some photos in step 1, and they'll be grouped here.\n"
+        ttk.Label(empty, text="Nothing to sort yet", style="Section.TLabel").pack()
+        ttk.Label(empty, text="Choose a folder or some files in step 1, and they'll be grouped here.\n"
                               "Just looking? Try it on a made-up weekend of photos.",
                   style="Hint.TLabel", justify=tk.CENTER).pack(pady=(6, 14))
         ttk.Button(empty, text="Try demo photos", command=self.load_demo).pack()
         self._show_empty_state(True)
 
     def _clear_list(self) -> None:
-        """Empty the photo list and preview, and show the "No photos yet" message."""
+        """Empty the list and preview, and show the "Nothing to sort yet" message."""
         self.tree.delete(*self.tree.get_children())
         self._items.clear()
         self.preview.show_nothing()
@@ -720,7 +729,7 @@ class PlaceSorterApp:
 
     def _choose_source(self) -> None:
         """Pick a folder; suggests an output folder next to it and scans."""
-        d = filedialog.askdirectory(title="Choose the folder with your photos")
+        d = filedialog.askdirectory(title="Choose the folder with your photos and videos")
         if d:
             self._chosen_files, self._files_label = [], ""
             self.source_var.set(display_path(d))
@@ -729,11 +738,14 @@ class PlaceSorterApp:
             self._scan()
 
     def _choose_files(self) -> None:
-        """Pick individual photos; the entry then shows a summary of them."""
-        patterns = " ".join(f"*{e} *{e.upper()}" for e in sorted(IMAGE_EXTENSIONS))
+        """Pick individual photos and videos; the entry then shows a summary of them."""
+        def patterns(exts):  # "*.jpg *.JPG *.png *.PNG ..."
+            return " ".join(f"*{e} *{e.upper()}" for e in sorted(exts))
         picked = filedialog.askopenfilenames(
-            title="Choose photos to sort (hold ⌘ or Shift to pick several)",
-            filetypes=[("Photos", patterns), ("All files", "*")])
+            title="Choose photos and videos to sort (hold ⌘ or Shift to pick several)",
+            filetypes=[("Photos and videos", patterns(MEDIA_EXTENSIONS)),
+                       ("Photos", patterns(IMAGE_EXTENSIONS)), ("Videos", patterns(VIDEO_EXTENSIONS)),
+                       ("All files", "*")])
         if not picked:
             return
         self._chosen_files = [Path(f) for f in picked]
@@ -748,7 +760,7 @@ class PlaceSorterApp:
     def _describe_files(files: List[Path]) -> str:
         folders = {f.parent for f in files}
         where = display_path(next(iter(folders))) if len(folders) == 1 else f"{len(folders)} folders"
-        return f"{plural(len(files), 'photo')} chosen from {where}"
+        return f"{plural(len(files), 'file')} chosen from {where}"
 
     def _sources(self) -> List[Path]:
         """The chosen files, or the folder (or file) typed in the box."""
@@ -836,13 +848,13 @@ class PlaceSorterApp:
         """Read the chosen photos in the background, then show the grouping."""
         sources = self._sources()
         if not sources or not all(s.exists() for s in sources):
-            messagebox.showwarning(APP_NAME, "Choose a folder of photos, or some photo files, first.")
+            messagebox.showwarning(APP_NAME, "Choose a folder of photos and videos, or some files, first.")
             return
         src = tuple(sources)
         settings = self.settings()
         out = self.output_var.get().strip()
         exclude = Path(out).expanduser() if out else None
-        self.status_var.set("Reading photo locations…")
+        self.status_var.set("Reading photos and videos…")
 
         def work(progress, cancelled):
             photos = self.session.scan(list(src), settings, exclude, progress, cancelled)
@@ -861,7 +873,7 @@ class PlaceSorterApp:
             self._scanned_source, self._scanned_recursive = src, settings.recursive
             if not photos:
                 self._clear_list()
-                self.status_var.set("No photos found there.")
+                self.status_var.set("No photos or videos found there.")
                 return
             self._show_plan(self.session.build_plan(self.settings()))
 
@@ -884,12 +896,12 @@ class PlaceSorterApp:
         moving = settings.mode is TransferMode.MOVE
         verb = "Move" if moving else "Copy"
         if not messagebox.askokcancel(
-                APP_NAME, f"{verb} {plural(plan.photo_count, 'photo')} into "
+                APP_NAME, f"{verb} {plan.item_count_text()} into "
                           f"{plural(len(plan.groups), 'folder')} in:\n\n{out}\n\n"
                           f"Existing files are never overwritten."):
             return
         output = Path(out).expanduser()
-        self.status_var.set("Moving photos…" if moving else "Copying photos…")
+        self.status_var.set("Moving files…" if moving else "Copying files…")
 
         def work(progress, cancelled):
             return self.session.apply(output, settings, progress, cancelled)
@@ -900,7 +912,7 @@ class PlaceSorterApp:
                 messagebox.showerror(APP_NAME, f"Sorting stopped:\n{error}")
                 self.status_var.set("Sorting failed.")
                 return
-            msg = f"{'Moved' if moving else 'Copied'} {plural(result.done, 'photo')}."
+            msg = f"{'Moved' if moving else 'Copied'} {plural(result.done, 'file')}."
             if result.cancelled:
                 msg += " Cancelled before the end."
             problems = result.errors + result.warnings
@@ -909,7 +921,7 @@ class PlaceSorterApp:
             if problems:
                 messagebox.showwarning(APP_NAME, msg + "\n\n" + "\n".join(problems[:15]))
             if result.manifest:
-                msg += f" A list of every photo and where it went is in {result.manifest.name}."
+                msg += f" A list of every file and where it went is in {result.manifest.name}."
             if moving:
                 # The photos are no longer where the list says they are, so
                 # clear it; "Refresh preview" shows whatever is left behind.
@@ -929,7 +941,7 @@ class PlaceSorterApp:
     def _open_output(self) -> None:
         path = Path(self.output_var.get().strip()).expanduser()
         if not path.is_dir():
-            messagebox.showinfo(APP_NAME, "The output folder doesn't exist yet. Sort some photos first.")
+            messagebox.showinfo(APP_NAME, "The output folder doesn't exist yet. Sort something first.")
             return
         self._open_path(path)
 
@@ -984,7 +996,8 @@ class PlaceSorterApp:
                 when = p.taken_at.strftime("%Y-%m-%d %H:%M") if p.taken_at else ""
                 if how is Placement.ESTIMATED and p.modified_at:
                     when = p.modified_at.strftime("%Y-%m-%d %H:%M") + " (file)"
-                iid = self.tree.insert(parent, tk.END, text=p.name, values=("", when, note, ""), tags=tag)
+                name = f"▶ {p.name}" if p.is_video else p.name  # mark videos in the list
+                iid = self.tree.insert(parent, tk.END, text=name, values=("", when, note, ""), tags=tag)
                 self._items[iid] = ("photo", p, g, how)
         if plan.unreadable:
             parent = self.tree.insert("", tk.END, text="Skipped (could not be read)",
@@ -1045,7 +1058,7 @@ class PlaceSorterApp:
 
     @staticmethod
     def _photo_note(p, how: Placement, by_place: bool) -> str:
-        """The short 'Location' / 'Detail' text for a photo's row."""
+        """The short 'Location' / 'Detail' text for a photo's or video's row."""
         if how is Placement.GPS:
             return str(p.location)
         if how is Placement.TIME_MATCH:
@@ -1053,9 +1066,10 @@ class PlaceSorterApp:
         if how is Placement.NO_LOCATION:
             return "no GPS"
         if how is Placement.ESTIMATED:
-            return "no date in photo · using file date (estimated)"
+            return f"no date in {p.kind} · using file date (estimated)"
         size = f"{p.width}×{p.height}" if p.width and p.height else ""
-        bits = [b for b in (p.file_type, size, p.camera) if b]
+        length = format_duration(p.duration) if p.is_video else ""
+        bits = [b for b in (p.file_type, length, size, p.camera) if b]
         detail = " · ".join(bits)
         return f"missing this info · {detail}" if how is Placement.UNKNOWN and detail else (
             detail or "no metadata")

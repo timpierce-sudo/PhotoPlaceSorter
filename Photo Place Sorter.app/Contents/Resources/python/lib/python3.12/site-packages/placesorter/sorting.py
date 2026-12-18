@@ -21,6 +21,7 @@ class SortBy(Enum):
     """The choices in the 'Sort into folders by' menu."""
 
     PLACE = "place"
+    MEDIA = "media"
     DATE = "date"
     CAMERA = "camera"
     FILE_TYPE = "type"
@@ -38,11 +39,12 @@ class SortBy(Enum):
 
 _SORT_LABELS = {
     SortBy.PLACE: "Place (GPS distance)",
+    SortBy.MEDIA: "Photo or video",
     SortBy.DATE: "Date taken",
     SortBy.CAMERA: "Camera / phone",
     SortBy.FILE_TYPE: "File type",
     SortBy.ORIENTATION: "Orientation",
-    SortBy.SIZE: "Image size",
+    SortBy.SIZE: "Size (resolution)",
 }
 
 DATE_GRANULARITIES = ("day", "month", "year")
@@ -57,6 +59,16 @@ class SortKey(ABC):
     @abstractmethod
     def key(self, photo: Photo) -> Optional[KeyResult]:
         """Return (label, order, placement), or None when the photo lacks the field."""
+
+
+class MediaKey(SortKey):
+    """A 'Photos' folder and a 'Videos' folder."""
+
+    unknown_label = "Unknown media"  # never used: every file is one or the other
+    chronological = True             # Photos first, then Videos
+
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        return ("Videos", 1, Placement.METADATA) if photo.is_video else ("Photos", 0, Placement.METADATA)
 
 
 class DateKey(SortKey):
@@ -140,7 +152,7 @@ def make_key(sort_by: SortBy, date_granularity: str = "day", use_file_date: bool
     """The :class:`SortKey` for a non-place sort."""
     if sort_by is SortBy.DATE:
         return DateKey(date_granularity, use_file_date)
-    keys = {SortBy.CAMERA: CameraKey, SortBy.FILE_TYPE: FileTypeKey,
+    keys = {SortBy.MEDIA: MediaKey, SortBy.CAMERA: CameraKey, SortBy.FILE_TYPE: FileTypeKey,
             SortBy.ORIENTATION: OrientationKey, SortBy.SIZE: SizeKey}
     if sort_by not in keys:
         raise ValueError(f"no metadata key for {sort_by}")
