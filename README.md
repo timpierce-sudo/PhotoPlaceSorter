@@ -6,7 +6,7 @@ small desktop app for macOS, Windows and Linux, and it works completely
 offline: no map service and no account, and your files never leave your
 computer.
 
-![Photo Place Sorter sorting a weekend of photos by place, then by date and camera](docs/images/demo.gif)
+![Photo Place Sorter sorting a weekend of photos and videos by place, then into Photos and Videos folders with places inside, then by date](docs/images/demo.gif)
 
 ## Try it in a minute
 
@@ -73,9 +73,9 @@ On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
   videos. Videos are read with [PyAV](https://pyav.basswood-io.com/), which
   brings its own copy of FFmpeg, so there is nothing else to install.
 
-| Click a photo to see it and its details | Or sort by date, camera, type, orientation or size |
+| Click a photo or video to see it and its details | Sort by two things: photo or video, then place |
 |---|---|
-| ![A photo selected, with a large preview and its date, location and camera](docs/images/03-photo.png) | ![Photos sorted by date, with thumbnails of one day](docs/images/05-by-date.png) |
+| ![A video filmed upright on an iPhone, with a frame from it, its length, location and camera](docs/images/04-video.png) | ![Videos folder with place subfolders; a camera video without GPS placed by time](docs/images/06-photo-or-video-then-place.png) |
 
 ## Sort options
 

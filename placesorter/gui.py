@@ -203,9 +203,8 @@ class PreviewPanel(ttk.Frame):
         box = self.BIG + 16
         self.image_box = tk.Frame(self.body, width=box, height=box, background=theme.TILE)
         self.image_box.pack_propagate(False)
-        self.image = tk.Label(self.image_box, background=theme.TILE, foreground=theme.MUTED,
-                              font=fonts.small, text="")
-        self.image.pack(expand=True)
+        self.image: Optional[tk.Label] = None
+        self._new_image_label()
         self.grid_box = ttk.Frame(self.body)
         self.details = ttk.Frame(self.body)
         self.details.columnconfigure(1, weight=1)
@@ -236,7 +235,8 @@ class PreviewPanel(ttk.Frame):
         self.title.configure(text=photo.name)
         target = where or (group.folder_name() if group else "")  # "Videos / Place 01 - ..."
         self.subtitle.configure(text=f"Goes to: {target}" if target else "")
-        self.image.configure(text="Loading preview…", image="")
+        self._new_image_label()
+        self.image.configure(text="Loading preview…")
         self.image_box.pack(anchor="w", pady=(0, 12))
         self._fill_details(photo_detail_rows(photo, None, how))
         self.details.pack(anchor="w", fill=tk.X)
@@ -292,6 +292,20 @@ class PreviewPanel(ttk.Frame):
         self.details.pack(anchor="w", fill=tk.X)
 
     # ---- internals ----
+
+    def _new_image_label(self) -> None:
+        """Replace the large-preview label with a fresh one.
+
+        On macOS, a label that is hidden and shown again within moments (the
+        list is rebuilt when the distance slider moves, then the same photo is
+        reselected) is sometimes never redrawn, leaving an empty box. A new
+        widget is always drawn, so each photo gets its own label.
+        """
+        if self.image is not None:
+            self.image.destroy()
+        self.image = tk.Label(self.image_box, background=theme.TILE, foreground=theme.MUTED,
+                              font=self.fonts.small, text="")
+        self.image.pack(expand=True)
 
     def _fill_details(self, rows: List[Tuple[str, str]]) -> None:
         for child in self.details.winfo_children():

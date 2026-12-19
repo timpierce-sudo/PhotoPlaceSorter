@@ -64,9 +64,10 @@ class Capture:
             (self.step_load, 0),
             (self.step_place, 2500),
             (self.step_photo, 2000),
+            (self.step_video, 2200),
             (self.step_wider, 2000),
+            (self.step_two_levels, 2200),
             (self.step_date, 2000),
-            (self.step_camera, 2000),
         ]
 
     # ---- driving the app ----
@@ -104,14 +105,28 @@ class Capture:
             self.frames.append(path)
         return path
 
+    def shot_when_previewed(self, name: str, tries: int = 0) -> None:
+        """Take the picture once the large preview has loaded (video frames take a moment)."""
+        if self.app.preview.image.cget("image") or tries > 50:
+            self.root.after(300, lambda: self.shot(name))
+        else:
+            self.root.after(100, self.shot_when_previewed, name, tries + 1)
+
     def select_group(self, index: int = 0) -> None:
-        groups = [iid for iid, it in self.app._items.items() if it[0] == "group"]
+        """Open and select the index-th top-level folder in the list."""
+        groups = self.app.tree.get_children()
         self.app.tree.item(groups[index], open=True)
         self.app.tree.selection_set(groups[index])
         self.app.tree.see(groups[index])
 
-    def set_sort(self, sort_by: SortBy) -> None:
+    def select_file(self, name: str) -> None:
+        path = next(it[1].path for it in self.app._items.values() if it[0] == "photo" and it[1].name == name)
+        self.app._select_photo(path)
+
+    def set_sort(self, sort_by: SortBy, then_by: SortBy = None) -> None:
         self.app.sort_by_var.set(sort_by.label)
+        self.app._on_sort_by_changed()
+        self.app.then_by_var.set(then_by.label if then_by else gui.NO_SUBFOLDERS)
         self.app._on_sort_by_changed()
 
     # ---- the story ----
@@ -127,23 +142,27 @@ class Capture:
         self.root.after(2000, lambda: self.shot("02-places"))
 
     def step_photo(self) -> None:
-        photo = next(it[1] for it in self.app._items.values() if it[0] == "photo" and it[1].name == "IMG_4102.heic")
-        self.app._select_photo(photo.path)
-        self.root.after(1600, lambda: self.shot("03-photo"))
+        self.select_file("IMG_4102.heic")
+        self.shot_when_previewed("03-photo")
+
+    def step_video(self) -> None:
+        self.select_file("IMG_4124.MOV")  # filmed upright on an iPhone
+        self.shot_when_previewed("04-video")
 
     def step_wider(self) -> None:
         self.app._set_radius_m(500)
-        self.root.after(400, lambda: (self.select_group(0), self.root.after(1300, lambda: self.shot("04-wider"))))
+        self.root.after(400, lambda: (self.select_group(0), self.root.after(1300, lambda: self.shot("05-wider"))))
+
+    def step_two_levels(self) -> None:
+        self.app._set_radius_m(100)
+        self.set_sort(SortBy.MEDIA, then_by=SortBy.PLACE)
+        self.select_file("MVI_0252.MP4")  # camera video, no GPS: in Videos / Place 05 by time
+        self.shot_when_previewed("06-photo-or-video-then-place")
 
     def step_date(self) -> None:
         self.set_sort(SortBy.DATE)
         self.select_group(0)
-        self.root.after(1600, lambda: self.shot("05-by-date"))
-
-    def step_camera(self) -> None:
-        self.set_sort(SortBy.CAMERA)
-        self.select_group(1)
-        self.root.after(1600, lambda: self.shot("06-by-camera"))
+        self.root.after(1600, lambda: self.shot("07-by-date"))
 
     # ---- output ----
 
@@ -168,6 +187,8 @@ def main() -> None:
     if sys.platform != "darwin":
         sys.exit("This capture script uses macOS screencapture.")
     OUT.mkdir(parents=True, exist_ok=True)
+    for old in list(OUT.glob("*.png")) + list(OUT.glob("*.gif")):  # no stale pictures left behind
+        old.unlink()
     try:
         Capture().run()
     finally:
