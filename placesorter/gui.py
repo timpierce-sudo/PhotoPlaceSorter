@@ -226,14 +226,16 @@ class PreviewPanel(ttk.Frame):
         self.subtitle.configure(text=text)
         self.empty.pack(anchor="w")
 
-    def show_photo(self, photo: Photo, group: Optional[PhotoGroup], how: Optional[Placement]) -> None:
+    def show_photo(self, photo: Photo, group: Optional[PhotoGroup], how: Optional[Placement],
+                   where: str = "") -> None:
         """One photo or video, large, with its details and where it will go."""
         self._reset()
         self._current = photo.path
         self.eyebrow.configure(text="VIDEO" if photo.is_video else "PHOTO")
         self.open_btn.configure(text="Play video" if photo.is_video else "Open photo")
         self.title.configure(text=photo.name)
-        self.subtitle.configure(text=f"Goes to: {group.folder_name()}" if group else "")
+        target = where or (group.folder_name() if group else "")  # "Videos / Place 01 - ..."
+        self.subtitle.configure(text=f"Goes to: {target}" if target else "")
         self.image.configure(text="Loading preview…", image="")
         self.image_box.pack(anchor="w", pady=(0, 12))
         self._fill_details(photo_detail_rows(photo, None, how))
@@ -241,7 +243,7 @@ class PreviewPanel(ttk.Frame):
         self.open_btn.pack(anchor="w", pady=(12, 0))
         self._load([(photo.path, self.BIG, self.image)])
 
-    def show_group(self, group: PhotoGroup) -> None:
+    def show_group(self, group: PhotoGroup, where: str = "") -> None:
         """A folder: its name, how many files, and thumbnails of the first ones."""
         self._reset()
         n = len(group.photos)
@@ -249,6 +251,10 @@ class PreviewPanel(ttk.Frame):
         self.eyebrow.configure(text="FOLDER")
         self.title.configure(text=head)
         bits = [count_items(group.photos)]
+        if group.children:
+            bits[0] += f" in {plural(len(group.children), 'subfolder')}"
+        elif " / " in where:  # a subfolder: say which folder it is in
+            bits.append(f"in {where.split(' / ')[0]}")
         if rest:
             bits.append(rest)
         elif group.first_taken:
@@ -419,6 +425,8 @@ class PreviewPanel(ttk.Frame):
             self.on_open(self._current)
 
 
+NO_SUBFOLDERS = "Nothing (no subfolders)"  # the "then by" menu's first choice
+
 SORT_HINTS = {
     SortBy.MEDIA: "A “Photos” folder and a “Videos” folder (MP4, MOV and M4V).",
     SortBy.CAMERA: "One folder per camera or phone model. Photos that don't record one "
@@ -446,7 +454,9 @@ class PlaceSorterApp:
         self._scanned_recursive: Optional[bool] = None
         self._chosen_files: List[Path] = []  # set by "Choose files…"
         self._files_label = ""               # what the entry shows for those files
-        self._items: Dict[str, tuple] = {}    # tree row id -> ("photo", photo, group, how) / ("group", group)
+        # tree row id -> ("photo", photo, group, how, folder path) / ("group", group, folder path)
+        #                / ("unreadable", photo)
+        self._items: Dict[str, tuple] = {}
 
         root.title(APP_NAME)
         root.geometry("1240x800")
@@ -469,6 +479,7 @@ class PlaceSorterApp:
         self.time_window_var = tk.IntVar(value=30)
         self.mode_var = tk.StringVar(value=TransferMode.COPY.value)
         self.sort_by_var = tk.StringVar(value=SortBy.PLACE.label)
+        self.then_by_var = tk.StringVar(value=NO_SUBFOLDERS)  # second sort: subfolders
         self.date_by_var = tk.StringVar(value="day")
         self.use_file_date_var = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="Choose a folder of photos and videos to start, or try the demo.")
@@ -483,7 +494,8 @@ class PlaceSorterApp:
                             time_window_min=self._time_window_min(),
                             recursive=self.recursive_var.get(),
                             mode=TransferMode(self.mode_var.get()),
-                            sort_by=SortBy.from_label(self.sort_by_var.get()),
+                            sort_by=self._sort_by(),
+                            then_by=self._then_by(),
                             date_granularity=self.date_by_var.get(),
                             use_file_date=self.use_file_date_var.get())
 
@@ -611,7 +623,7 @@ class PlaceSorterApp:
         return outer
 
     def _build_step_grouping(self, parent) -> tk.Frame:
-        """Card 2: the Sort by menu, and the options for the chosen sort."""
+        """Card 2: the two Sort by menus, and the options for the chosen sorts."""
         outer, box = theme.card(parent, padding=16)
         theme.step_heading(box, 2, "How to group", self.fonts).grid(row=0, column=0, sticky="w", pady=(0, 10))
         sortrow = ttk.Frame(box)
@@ -621,8 +633,14 @@ class PlaceSorterApp:
                                 values=[s.label for s in SortBy])
         sort_box.pack(side=tk.LEFT, padx=(8, 0))
         sort_box.bind("<<ComboboxSelected>>", lambda _e: self._on_sort_by_changed())
+        # Second, optional sort: subfolders inside each folder ("Videos" > "Place 01").
+        ttk.Label(sortrow, text="then by").pack(side=tk.LEFT, padx=(10, 0))
+        self.then_box = ttk.Combobox(sortrow, textvariable=self.then_by_var, state="readonly", width=22)
+        self.then_box.pack(side=tk.LEFT, padx=(8, 0))
+        self.then_box.bind("<<ComboboxSelected>>", lambda _e: self._on_sort_by_changed())
+        self._update_then_choices()
 
-        # One of these sits under the menu, depending on what we sort by.
+        # The options for the chosen sorts sit under the menus (place and date have some).
         self.options_cell = cell = ttk.Frame(box)
         cell.grid(row=2, column=0, sticky="nsew", pady=(12, 0))
         cell.columnconfigure(0, weight=1)
@@ -790,21 +808,37 @@ class PlaceSorterApp:
         self._regroup()
 
     def _on_sort_by_changed(self) -> None:
+        self._update_then_choices()
         self._show_sort_options()
-        self.tree.heading("center", text="Location" if self._sort_by() is SortBy.PLACE else "Detail")
+        sorts = (self._sort_by(), self._then_by())
+        self.tree.heading("center", text="Location" if SortBy.PLACE in sorts else "Detail")
         self._regroup()
 
+    def _update_then_choices(self) -> None:
+        """The 'then by' menu offers every sort except the first one."""
+        first = self._sort_by()
+        self.then_box.configure(values=[NO_SUBFOLDERS] + [s.label for s in SortBy if s is not first])
+        if self.then_by_var.get() == first.label:  # can't sort by the same thing twice
+            self.then_by_var.set(NO_SUBFOLDERS)
+
     def _show_sort_options(self) -> None:
-        """Show the options that matter for the chosen sort, keeping the card's height steady."""
-        by = self._sort_by()
+        """Show the options for the chosen sorts, keeping the card's height steady.
+
+        Place and Date have settings of their own; when both are chosen, both
+        sets are shown. Other sorts just get a line explaining them.
+        """
+        sorts = [s for s in (self._sort_by(), self._then_by()) if s is not None]
         for w in (self.place_opts, self.date_opts, self.other_opts):
             w.grid_remove()
-        if by is SortBy.PLACE:
-            self.place_opts.grid(row=0, column=0, sticky="nsew")
-        elif by is SortBy.DATE:
-            self.date_opts.grid(row=0, column=0, sticky="nsew")
-        else:
-            self.other_opts.configure(text=SORT_HINTS[by])
+        row = 0
+        if SortBy.PLACE in sorts:
+            self.place_opts.grid(row=row, column=0, sticky="nsew")
+            row += 1
+        if SortBy.DATE in sorts:
+            self.date_opts.grid(row=row, column=0, sticky="nsew", pady=(12, 0) if row else 0)
+            row += 1
+        if not row:
+            self.other_opts.configure(text="\n".join(SORT_HINTS[s] for s in sorts))
             self.other_opts.grid(row=0, column=0, sticky="nw")
         self.options_cell.update_idletasks()
         tallest = max(self.place_opts.winfo_reqheight(), self.date_opts.winfo_reqheight())
@@ -812,6 +846,11 @@ class PlaceSorterApp:
 
     def _sort_by(self) -> SortBy:
         return SortBy.from_label(self.sort_by_var.get())
+
+    def _then_by(self) -> Optional[SortBy]:
+        """The second sort, or None for no subfolders."""
+        label = self.then_by_var.get()
+        return None if label == NO_SUBFOLDERS else SortBy.from_label(label)
 
     def _regroup(self) -> None:
         self._regroup_job = None
@@ -897,7 +936,7 @@ class PlaceSorterApp:
         verb = "Move" if moving else "Copy"
         if not messagebox.askokcancel(
                 APP_NAME, f"{verb} {plan.item_count_text()} into "
-                          f"{plural(len(plan.groups), 'folder')} in:\n\n{out}\n\n"
+                          f"{self._folder_count_text(plan)} in:\n\n{out}\n\n"
                           f"Existing files are never overwritten."):
             return
         output = Path(out).expanduser()
@@ -933,6 +972,14 @@ class PlaceSorterApp:
 
         self.task.start(work, done, self._on_progress)
         self._refresh_buttons()
+
+    @staticmethod
+    def _folder_count_text(plan: SortPlan) -> str:
+        """'6 folders', or '2 folders with 10 subfolders'."""
+        text = plural(len(plan.groups), "folder")
+        if plan.nested:
+            text += f" with {plural(len(plan.leaf_groups()), 'subfolder')}"
+        return text
 
     def _on_progress(self, i: int, n: int) -> None:
         self.progress["maximum"] = max(n, 1)
@@ -972,33 +1019,20 @@ class PlaceSorterApp:
     # ---------- preview ----------
 
     def _show_plan(self, plan: SortPlan) -> None:
-        """Fill the list with one row per folder and, inside it, one per photo."""
+        """Fill the list: a row per folder (and subfolder), and inside it one per file."""
         self._show_empty_state(False)
         keep = self._selected_photo_path()
         self.tree.delete(*self.tree.get_children())
         self._items.clear()
-        by_place = plan.sort_by == "place"
+        by_place = "place" in (plan.sort_by, plan.then_by)
         for g in plan.groups:
-            spread = "" if g.is_no_location or not by_place else (
-                f"{g.max_spread_m / 1000:.1f} km" if g.max_spread_m >= 1000 else f"{g.max_spread_m:.0f} m")
-            parent = self.tree.insert("", tk.END, text=g.folder_name(), open=False,
-                                      values=(len(g.photos), self._group_dates(g),
-                                              str(g.center or "—") if by_place else "", spread),
-                                      tags=("group", "nogps") if g.is_no_location else ("group",))
-            self._items[parent] = ("group", g)
-            for n, p in enumerate(g.photos):
-                how = g.placements[p.path]
-                note = self._photo_note(p, how, by_place)
-                tag = {Placement.TIME_MATCH: ("inferred",), Placement.ESTIMATED: ("inferred",),
-                       Placement.NO_LOCATION: ("nogps",), Placement.UNKNOWN: ("nogps",)}.get(how, ())
-                if n % 2:
-                    tag += ("stripe",)
-                when = p.taken_at.strftime("%Y-%m-%d %H:%M") if p.taken_at else ""
-                if how is Placement.ESTIMATED and p.modified_at:
-                    when = p.modified_at.strftime("%Y-%m-%d %H:%M") + " (file)"
-                name = f"▶ {p.name}" if p.is_video else p.name  # mark videos in the list
-                iid = self.tree.insert(parent, tk.END, text=name, values=("", when, note, ""), tags=tag)
-                self._items[iid] = ("photo", p, g, how)
+            parent = self._insert_group("", g, plan.sort_by == "place", g.folder_name())
+            if not g.children:
+                self._insert_files(parent, g, by_place, g.folder_name())
+            for child in g.children:  # sorting by two things
+                path = f"{g.folder_name()} / {child.folder_name()}"
+                sub = self._insert_group(parent, child, plan.then_by == "place", path)
+                self._insert_files(sub, child, by_place, path)
         if plan.unreadable:
             parent = self.tree.insert("", tk.END, text="Skipped (could not be read)",
                                       values=(len(plan.unreadable), "", "", ""), tags=("group", "nogps"))
@@ -1010,6 +1044,35 @@ class PlaceSorterApp:
         self._refresh_buttons()
         if not (keep and self._select_photo(keep)):
             self.preview.show_nothing()
+
+    def _insert_group(self, parent: str, g: PhotoGroup, is_place: bool, path: str) -> str:
+        """A folder's row: name, file count, dates, and for places the centre and spread."""
+        spread = center = ""
+        if is_place and not g.is_no_location:
+            m = g.max_spread_m
+            spread = f"{m / 1000:.1f} km" if m >= 1000 else f"{m:.0f} m"
+            center = str(g.center or "—")
+        iid = self.tree.insert(parent, tk.END, text=g.folder_name(), open=False,
+                               values=(len(g.photos), self._group_dates(g), center, spread),
+                               tags=("group", "nogps") if g.is_no_location else ("group",))
+        self._items[iid] = ("group", g, path)
+        return iid
+
+    def _insert_files(self, parent: str, g: PhotoGroup, by_place: bool, path: str) -> None:
+        """One row per photo or video in a folder, coloured by how it was placed."""
+        for n, p in enumerate(g.photos):
+            how = g.placements[p.path]
+            note = self._photo_note(p, how, by_place)
+            tag = {Placement.TIME_MATCH: ("inferred",), Placement.ESTIMATED: ("inferred",),
+                   Placement.NO_LOCATION: ("nogps",), Placement.UNKNOWN: ("nogps",)}.get(how, ())
+            if n % 2:
+                tag += ("stripe",)
+            when = p.taken_at.strftime("%Y-%m-%d %H:%M") if p.taken_at else ""
+            if how is Placement.ESTIMATED and p.modified_at:
+                when = p.modified_at.strftime("%Y-%m-%d %H:%M") + " (file)"
+            name = f"▶ {p.name}" if p.is_video else p.name  # mark videos in the list
+            iid = self.tree.insert(parent, tk.END, text=name, values=("", when, note, ""), tags=tag)
+            self._items[iid] = ("photo", p, g, how, path)
 
     @staticmethod
     def _group_dates(g: PhotoGroup) -> str:
@@ -1030,7 +1093,10 @@ class PlaceSorterApp:
         """Highlight a photo in the list (opening its folder); the preview follows."""
         for iid, item in self._items.items():
             if item[0] in ("photo", "unreadable") and item[1].path == path:
-                self.tree.item(self.tree.parent(iid), open=True)
+                parent = self.tree.parent(iid)
+                while parent:  # open its folder, and the folder above when it's a subfolder
+                    self.tree.item(parent, open=True)
+                    parent = self.tree.parent(parent)
                 self.tree.selection_set(iid)
                 self.tree.focus(iid)
                 self.tree.see(iid)
@@ -1044,9 +1110,9 @@ class PlaceSorterApp:
         if item is None:
             self.preview.show_nothing()
         elif item[0] == "photo":
-            self.preview.show_photo(item[1], item[2], item[3])
+            self.preview.show_photo(item[1], item[2], item[3], where=item[4])
         elif item[0] == "group":
-            self.preview.show_group(item[1])
+            self.preview.show_group(item[1], where=item[2])
         else:
             self.preview.show_unreadable(item[1])
 

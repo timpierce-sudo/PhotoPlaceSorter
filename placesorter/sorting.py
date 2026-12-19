@@ -197,3 +197,51 @@ class KeyGrouper:
         for g in groups:
             g.photos.sort(key=lambda p: (p.taken_at or far_future, p.name.lower()))
         return SortPlan(groups=groups, unreadable=unreadable, radius_m=0.0, sort_by=self.sort_by)
+
+
+# ---------------------------------------------------------------- two levels
+
+def _combined_placement(outer: Placement, inner: Placement) -> Placement:
+    """How a file is placed when sorted by two things: the more telling of the two.
+
+    "Read from metadata" says little, so a matched-by-time, estimated, no-GPS or
+    unknown placement from either level wins, the outer level first.
+    """
+    for how in (outer, inner):
+        if how is not Placement.METADATA:
+            return how
+    return Placement.METADATA
+
+
+def nest_plans(outer: SortPlan, inner: SortPlan) -> SortPlan:
+    """Sort by two things: split each of ``outer``'s folders by ``inner``'s folders.
+
+    Both plans were made from all the files, so the inner folders mean the same
+    thing everywhere: "Photos/Place 03" and "Videos/Place 03" are the same place,
+    and a video without GPS can still join a place through a photo taken at
+    the same time. Inside each outer folder, subfolders keep the inner plan's
+    order (for places: first visited first, "No GPS location" last), and only
+    those that receive files are created.
+    """
+    inner_of = {}  # path -> (inner group, how the inner sort placed it)
+    for g2 in inner.groups:
+        for p in g2.photos:
+            inner_of[p.path] = (g2, g2.placements[p.path])
+    rank = {id(g2): n for n, g2 in enumerate(inner.groups)}
+
+    for g1 in outer.groups:
+        children: Dict[int, PhotoGroup] = {}
+        for p in g1.photos:  # already in time order
+            g2, how2 = inner_of[p.path]
+            child = children.get(id(g2))
+            if child is None:
+                child = children[id(g2)] = PhotoGroup(
+                    label=g2.folder_name(), is_no_location=g2.is_no_location,
+                    index=g2.index, max_spread_m=g2.max_spread_m,
+                    place_center=g2.center if inner.sort_by == "place" else None)
+            child.add(p, _combined_placement(g1.placements[p.path], how2))
+        g1.children = [children[k] for k in sorted(children, key=rank.__getitem__)]
+    outer.then_by = inner.sort_by
+    if inner.sort_by == "place":  # keep the grouping distance, whichever level used it
+        outer.radius_m = inner.radius_m
+    return outer

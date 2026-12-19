@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Tuple
 
 EARTH_RADIUS_M = 6_371_008.8  # mean Earth radius (IUGG), metres
 
@@ -123,6 +123,12 @@ class PhotoGroup:
     index: int = 0
     max_spread_m: float = 0.0
     label: str = ""  # folder name for non-place sorts (date, camera, ...)
+    # Sorting by two things: the folders inside this one. Each photo is then in
+    # exactly one child, and this group's ``photos`` lists all of them.
+    children: List["PhotoGroup"] = field(default_factory=list)
+    # A subfolder for a place stands for the whole place, so it shows (and the
+    # manifest records) the place's centre, even if its own files have no GPS.
+    place_center: Optional[GeoPoint] = None
 
     def add(self, photo: Photo, placement: Placement) -> None:
         self.photos.append(photo)
@@ -134,6 +140,8 @@ class PhotoGroup:
 
     @property
     def center(self) -> Optional[GeoPoint]:
+        if self.place_center is not None:
+            return self.place_center
         pts = self.gps_points
         return GeoPoint.centroid(pts) if pts else None
 
@@ -175,6 +183,29 @@ class SortPlan:
     unreadable: List[Photo]
     radius_m: float
     sort_by: str = "place"
+    then_by: str = ""  # the second sort when sorting by two things, e.g. "place"
+
+    @property
+    def nested(self) -> bool:
+        return any(g.children for g in self.groups)
+
+    def folders(self) -> List[Tuple[Tuple[str, ...], PhotoGroup]]:
+        """Every folder files actually go into, with its path of folder names.
+
+        ``(("Place 01 - ...",), group)`` for one level, or
+        ``(("Videos", "Place 01 - ..."), child)`` when sorting by two things.
+        """
+        out = []
+        for g in self.groups:
+            if g.children:
+                out.extend(((g.folder_name(), c.folder_name()), c) for c in g.children)
+            else:
+                out.append(((g.folder_name(),), g))
+        return out
+
+    def leaf_groups(self) -> List[PhotoGroup]:
+        """The folders that hold files (subfolders when sorting by two things)."""
+        return [g for _, g in self.folders()]
 
     @property
     def place_groups(self) -> List[PhotoGroup]:
@@ -194,6 +225,8 @@ class SortPlan:
 
     def summary(self) -> str:
         """One line for the status bar, e.g. '29 photos in 6 places, 6 placed by time'."""
+        if self.nested:
+            return self._nested_summary()
         nl = self.no_location_group
         if self.sort_by != "place":
             n = len(self.place_groups)
@@ -213,6 +246,23 @@ class SortPlan:
             parts.append(f"{matched} placed by time")
         if nl:
             parts.append(f"{len(nl.photos)} with no location")
+        if self.unreadable:
+            parts.append(f"{len(self.unreadable)} unreadable")
+        return ", ".join(parts)
+
+    def _nested_summary(self) -> str:
+        """'31 files in 2 folders with 11 subfolders, 7 placed by time, ...'."""
+        n1, n2 = len(self.groups), len(self.leaf_groups())
+        parts = [f"{self.item_count_text()} in {n1} folder{'' if n1 == 1 else 's'} "
+                 f"with {n2} subfolder{'' if n2 == 1 else 's'}"]
+        leaves = self.leaf_groups()
+        for placement, words in ((Placement.TIME_MATCH, "placed by time"),
+                                 (Placement.ESTIMATED, "dated from file (estimated)"),
+                                 (Placement.NO_LOCATION, "with no location"),
+                                 (Placement.UNKNOWN, "missing the information sorted by")):
+            n = sum(g.count(placement) for g in leaves)
+            if n:
+                parts.append(f"{n} {words}")
         if self.unreadable:
             parts.append(f"{len(self.unreadable)} unreadable")
         return ", ".join(parts)

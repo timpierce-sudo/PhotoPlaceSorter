@@ -25,6 +25,8 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("output", type=Path, help="folder to create the sorted folders in")
     ap.add_argument("--sort-by", choices=[s.value for s in SortBy], default="place",
                     help="what to make folders by (default place = GPS distance)")
+    ap.add_argument("--then-by", choices=[s.value for s in SortBy], default=None,
+                    help="also make subfolders inside each folder, by this (e.g. --sort-by media --then-by place)")
     ap.add_argument("--date-by", choices=DATE_GRANULARITIES, default="day",
                     help="with --sort-by date: one folder per day, month or year (default day)")
     ap.add_argument("--no-file-date", action="store_true",
@@ -54,17 +56,23 @@ def main(argv=None) -> int:
         ap.error("--radius must be more than 0 metres")
     if not a.time_window >= 0:
         ap.error("--time-window can't be negative")
+    if a.then_by and a.then_by == a.sort_by:
+        ap.error("--then-by must be different from --sort-by")
 
     settings = SortSettings(radius_m=a.radius, match_no_gps_by_time=not a.no_time_match,
                             time_window_min=a.time_window, recursive=not a.no_subfolders,
                             mode=TransferMode.MOVE if a.move else TransferMode.COPY,
-                            sort_by=SortBy(a.sort_by), date_granularity=a.date_by,
+                            sort_by=SortBy(a.sort_by),
+                            then_by=SortBy(a.then_by) if a.then_by else None,
+                            date_granularity=a.date_by,
                             use_file_date=not a.no_file_date)
     session = PhotoSortSession()
     session.scan(a.sources, settings, exclude=a.output)  # never re-sort an earlier output
     plan = session.build_plan(settings)
     for g in plan.groups:
         print(f"{g.folder_name()}  ({count_items(g.photos)})")
+        for child in g.children:  # sorting by two things: subfolders, indented
+            print(f"    {child.folder_name()}  ({count_items(child.photos)})")
     for p in plan.unreadable:
         print(f"  skipped (unreadable): {p.path}  [{p.error}]")
     print(plan.summary())

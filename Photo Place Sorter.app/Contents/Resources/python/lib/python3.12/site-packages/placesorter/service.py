@@ -14,7 +14,7 @@ from .clustering import DistanceClusterer, KeepSeparatePolicy, PhotoGrouper, Tim
 from .exif_reader import PhotoScanner
 from .models import Photo, SortPlan
 from .organizer import FileOrganizer, SortResult, TransferMode
-from .sorting import KeyGrouper, SortBy, make_key
+from .sorting import KeyGrouper, SortBy, make_key, nest_plans
 
 
 @dataclass
@@ -27,6 +27,7 @@ class SortSettings:
     recursive: bool = True
     mode: TransferMode = TransferMode.COPY
     sort_by: SortBy = SortBy.PLACE
+    then_by: Optional[SortBy] = None  # sort by two things: folders by sort_by, subfolders by this
     date_granularity: str = "day"   # day, month or year (Date sort only)
     use_file_date: bool = True      # Date sort: fall back to the file's modified date
 
@@ -54,16 +55,25 @@ class PhotoSortSession:
         return self.photos
 
     def build_plan(self, settings: SortSettings) -> SortPlan:
-        """Group the scanned photos with ``settings``. Fast; touches no files."""
-        if settings.sort_by is not SortBy.PLACE:
-            key = make_key(settings.sort_by, settings.date_granularity, settings.use_file_date)
-            self.plan = KeyGrouper(key, settings.sort_by.value).plan(self.photos)
-            return self.plan
+        """Group the scanned photos with ``settings``. Fast; touches no files.
+
+        With ``then_by`` set (and different from ``sort_by``), each folder gets
+        subfolders: both sorts run over all the files, then are crossed.
+        """
+        plan = self._plan_by(settings.sort_by, settings)
+        if settings.then_by is not None and settings.then_by is not settings.sort_by:
+            plan = nest_plans(plan, self._plan_by(settings.then_by, settings))
+        self.plan = plan
+        return plan
+
+    def _plan_by(self, sort_by: SortBy, settings: SortSettings) -> SortPlan:
+        """One level of grouping, by place or by a metadata value."""
+        if sort_by is not SortBy.PLACE:
+            key = make_key(sort_by, settings.date_granularity, settings.use_file_date)
+            return KeyGrouper(key, sort_by.value).plan(self.photos)
         policy = (TimeMatchPolicy(timedelta(minutes=settings.time_window_min))
                   if settings.match_no_gps_by_time else KeepSeparatePolicy())
-        grouper = PhotoGrouper(DistanceClusterer(settings.radius_m), policy)
-        self.plan = grouper.plan(self.photos)
-        return self.plan
+        return PhotoGrouper(DistanceClusterer(settings.radius_m), policy).plan(self.photos)
 
     def apply(self, output: Path, settings: SortSettings,
               progress: Optional[Callable[[int, int], None]] = None,

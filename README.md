@@ -55,6 +55,8 @@ On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
 - **Sorts by other metadata too:** date taken (per day, month or year),
   camera or phone, photo or video, file type, orientation and size. See
   [Sort options](#sort-options).
+- **Sorts by two things at once,** with folders inside folders: for example
+  `Videos/Place 03` or `2026-06-13/Apple iPhone 15 Pro`.
 - **Lets you look before anything moves.** Click a folder to see thumbnails
   of what will go in it. Click a photo to see it large, with its date,
   location, camera, size and why it was put there. Videos show a frame with
@@ -78,6 +80,8 @@ On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
 ## Sort options
 
 Pick one in **Sort into folders by** (or `--sort-by` on the command line).
+To sort by two things, also pick one in **then by** (`--then-by`): see
+[Sorting by two things](#sorting-by-two-things).
 
 | Choice | `--sort-by` | Folders | Files missing that information |
 |---|---|---|---|
@@ -94,14 +98,37 @@ date comes from EXIF DateTimeOriginal, then DateTimeDigitized, then DateTime.
 In the preview, orange means estimated or matched by time, and red means the
 information is missing.
 
+### Sorting by two things
+
+The first choice makes the folders and the second makes folders inside each
+one. Photo or video, then place:
+
+```
+Sorted/
+  Photos/
+    Place 01 - 2026-06-13 - 41.88276, -87.62255/
+    Place 02 - 2026-06-13 - 41.87955, -87.62348/
+    No GPS location/
+  Videos/
+    Place 01 - 2026-06-13 - 41.88276, -87.62255/
+    Place 05 - 2026-06-14 - 41.96364, -87.63857/
+```
+
+Each sort looks at all your files at once, so a place has the same number and
+name in every folder: `Photos/Place 01` and `Videos/Place 01` are the same
+spot. A video without GPS still joins a place through a photo taken at the
+same time. Only subfolders that get files are made. Any two sorts work
+together, such as place then date, or date then camera.
+
 ## Command line
 
-The same sorting without the window. Give one or more folders and/or photo
-files, then the output folder last:
+The same sorting without the window. Give one or more folders and/or photo and
+video files, then the output folder last:
 
 ```bash
 .venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/Trip-sorted --radius 50 --dry-run
 .venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/By-month --sort-by date --date-by month
+.venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/Sorted --sort-by media --then-by place
 .venv/bin/python -m placesorter.cli IMG_0012.HEIC IMG_0013.HEIC ~/Desktop/More ~/Pictures/Sorted --move
 ```
 

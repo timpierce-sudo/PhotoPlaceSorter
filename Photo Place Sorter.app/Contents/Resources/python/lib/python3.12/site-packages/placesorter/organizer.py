@@ -66,9 +66,12 @@ class FileOrganizer:
         result = SortResult(output_folder=output_folder)
         rows: List[dict] = []
         total, i = plan.photo_count, 0
-        for group in plan.groups:
-            folder = output_folder / self._safe_name(group.folder_name())
-            folder.mkdir(exist_ok=True)
+        # One entry per folder that receives files: "Place 01 - ..." or, when
+        # sorting by two things, ("Videos", "Place 01 - ...") for a subfolder.
+        for names, group in plan.folders():
+            folder = output_folder.joinpath(*(self._safe_name(n) for n in names))
+            folder.mkdir(parents=True, exist_ok=True)
+            label = "/".join(names)
             for photo in group.photos:
                 if cancelled and cancelled():
                     result.cancelled = True
@@ -87,7 +90,7 @@ class FileOrganizer:
                         result.moved += 1
                     else:
                         result.copied += 1
-                    rows.append(self._row(group, photo, dest))
+                    rows.append(self._row(group, photo, dest, output_folder, label))
                     if self.include_sidecars:
                         try:
                             self._transfer_sidecars(photo.path, dest)
@@ -145,7 +148,7 @@ class FileOrganizer:
     # ---- manifests ----
 
     @staticmethod
-    def _row(group: PhotoGroup, photo: Photo, dest: Path) -> dict:
+    def _row(group: PhotoGroup, photo: Photo, dest: Path, output_folder: Path, label: str) -> dict:
         """One line of the CSV manifest: where a photo or video went and why."""
         loc = photo.location
         center = group.center
@@ -158,14 +161,14 @@ class FileOrganizer:
             date_source = ""
         return {
             "file": dest.name,
-            "folder": dest.parent.name,
+            "folder": dest.parent.relative_to(output_folder).as_posix(),  # "Videos/Place 01 - ..."
             "original_path": str(photo.path),
             "latitude": f"{loc.latitude:.7f}" if loc else "",
             "longitude": f"{loc.longitude:.7f}" if loc else "",
             "taken_at": photo.taken_at.isoformat(sep=" ") if photo.taken_at else "",
             "camera": photo.camera,
             "placed_by": how.value,
-            "group": group.folder_name(),
+            "group": label,
             "kind": photo.kind,
             "file_type": photo.file_type,
             "width": photo.width or "",
@@ -217,7 +220,9 @@ class FileOrganizer:
                     "properties": {k: r[k] for k in ("file", "folder", "taken_at", "camera")},
                 })
         props = {"sort_by": plan.sort_by, "created": datetime.now().isoformat(timespec="seconds")}
-        if plan.sort_by == "place":
+        if plan.then_by:
+            props["then_by"] = plan.then_by
+        if "place" in (plan.sort_by, plan.then_by):
             props["radius_m"] = plan.radius_m
         geo = {"type": "FeatureCollection", "features": features, "properties": props}
         with open(geo_path, "w", encoding="utf-8") as f:

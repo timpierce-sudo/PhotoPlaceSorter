@@ -697,3 +697,107 @@ def test_scanner_finds_videos_any_case(tmp_path):
         (tmp_path / name).write_bytes(b"x")
     found = [p.name for p in PhotoScanner().find_in(tmp_path)]
     assert found == ["a.MOV", "b.mp4", "c.M4V", "e.jpg"]
+
+
+# ---------- sorting by two things ----------
+
+@pytest.fixture(scope="module")
+def demo_session(tmp_path_factory):
+    """The demo library, scanned once for the tests below."""
+    from placesorter.demo import make_demo_library
+    folder = make_demo_library(tmp_path_factory.mktemp("demo") / "Chicago weekend")
+    s = PhotoSortSession()
+    s.scan(folder, SortSettings())
+    return s
+
+
+def _tree(plan):
+    return [(g.folder_name(), [(c.folder_name()[:8], len(c.photos)) for c in g.children]) for g in plan.groups]
+
+
+@needs_av
+def test_media_then_place_shares_place_numbers(demo_session):
+    plan = demo_session.build_plan(SortSettings(sort_by=SortBy.MEDIA, then_by=SortBy.PLACE))
+    assert plan.nested and plan.then_by == "place"
+    (photos, photo_places), (videos, video_places) = _tree(plan)
+    assert (photos, videos) == ("Photos", "Videos")
+    assert photo_places[-1][0].startswith("No GPS") and photo_places[-1][1] == 3
+    assert [n for n, _ in video_places] == ["Place 01", "Place 03", "Place 05"]
+    # the same place has the same folder name under Photos and under Videos
+    photo_names = {c.folder_name() for c in plan.groups[0].children}
+    assert all(c.folder_name() in photo_names for c in plan.groups[1].children)
+    # the camera video has no GPS, but joins Place 05 through a photo taken at the same time
+    place05 = plan.groups[1].children[2]
+    camera_video = next(p for p in place05.photos if p.name == "MVI_0252.MP4")
+    assert place05.placements[camera_video.path] is Placement.TIME_MATCH
+    assert place05.center is not None              # shows the place's centre, not "no GPS"
+    assert plan.summary().startswith("28 photos and 3 videos in 2 folders with 10 subfolders, 7 placed by time")
+    assert sum(len(g.photos) for g in plan.leaf_groups()) == plan.photo_count == 31
+
+
+def test_place_then_date_and_same_sort_twice(demo_session):
+    plan = demo_session.build_plan(SortSettings(sort_by=SortBy.PLACE, then_by=SortBy.DATE))
+    assert [c.folder_name() for c in plan.groups[0].children] == ["2026-06-13"]
+    assert plan.groups[-1].folder_name() == "No GPS location"
+    # sorting by the same thing twice is the same as sorting once
+    once = demo_session.build_plan(SortSettings(sort_by=SortBy.CAMERA))
+    twice = demo_session.build_plan(SortSettings(sort_by=SortBy.CAMERA, then_by=SortBy.CAMERA))
+    assert not twice.nested and _tree(twice) == _tree(once)
+
+
+def test_combined_placement_prefers_the_telling_one():
+    from placesorter.sorting import _combined_placement as combine
+    M, G, T, E, U = (Placement.METADATA, Placement.GPS, Placement.TIME_MATCH,
+                     Placement.ESTIMATED, Placement.UNKNOWN)
+    assert combine(M, T) is T and combine(T, M) is T and combine(M, M) is M
+    assert combine(E, G) is E and combine(M, U) is U
+
+
+def test_nested_sort_writes_subfolders_and_manifest(tmp_path):
+    src, out = _library(tmp_path), tmp_path / "out"
+    settings = SortSettings(radius_m=100, sort_by=SortBy.DATE, then_by=SortBy.PLACE)
+    s = PhotoSortSession()
+    s.scan(src, settings)
+    result = s.apply(out, settings)
+    assert result.copied == 6 and not result.errors
+    day = out / "2026-06-02"
+    assert sorted(p.name for p in day.iterdir())[0].startswith("Place 01")
+    assert (out / "Unknown date").exists() is False   # the undated photo gets its file date
+    rows = list(csv.DictReader(open(out / MANIFEST_CSV)))
+    assert all("/" in r["folder"] and r["folder"] == r["group"] for r in rows)
+    assert {r["folder"].split("/")[0] for r in rows} <= {"2026-06-02", datetime.now().strftime("%Y-%m-%d")}
+    geo = json.load(open(out / MANIFEST_GEOJSON))
+    assert geo["properties"]["then_by"] == "place" and geo["properties"]["radius_m"] == 100
+
+
+def test_cli_then_by(tmp_path, capsys):
+    from placesorter.cli import main
+    src = _library(tmp_path)
+    assert main([str(src), str(tmp_path / "out"), "--dry-run", "--sort-by", "camera", "--then-by", "place"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("TestCam X1") and lines[1].startswith("    Place 01")
+    with pytest.raises(SystemExit) as e:
+        main([str(src), str(tmp_path / "out"), "--sort-by", "date", "--then-by", "date"])
+    assert e.value.code == 2
+
+
+def test_then_by_menu_skips_the_first_choice():
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    try:
+        from placesorter.gui import NO_SUBFOLDERS, PlaceSorterApp
+        app = PlaceSorterApp(root)
+        assert app.settings().then_by is None
+        assert SortBy.PLACE.label not in app.then_box.cget("values")
+        app.then_by_var.set(SortBy.DATE.label)
+        app._on_sort_by_changed()
+        assert app.settings().then_by is SortBy.DATE
+        app.sort_by_var.set(SortBy.DATE.label)        # first now equals second
+        app._on_sort_by_changed()
+        assert app.then_by_var.get() == NO_SUBFOLDERS and app.settings().then_by is None
+    finally:
+        root.destroy()
