@@ -172,7 +172,7 @@ terminal or editor.
 | `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the window and the command line |
 | `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache`, `add_play_badge` | preview images (and video frames), made in the background |
 | `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel` | the window |
-| `placesorter/theme.py` | `apply`, `card` | the light look: colours, fonts, drawn checkboxes and slider |
+| `placesorter/theme.py` | `apply`, `card` | the warm, soft look: colours, fonts, rounded cards, buttons and fields, drawn checkboxes and slider |
 | `placesorter/demo.py` | `make_demo_library` | the made-up demo photos and videos |
 | `placesorter/cli.py` | `main` | the command line |
 
