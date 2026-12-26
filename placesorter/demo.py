@@ -32,6 +32,9 @@ from .video_reader import VIDEO_SUPPORTED
 
 DEMO_FOLDER_NAME = "Chicago weekend"
 DAMAGED_NAME = "IMG_4199.jpg"  # a broken file, to show how unreadable photos are skipped
+# Bump when the demo pictures change, so an older demo folder is rebuilt rather than reused.
+DEMO_VERSION = 2
+_VERSION_FILE = ".demo-version"  # hidden, so it isn't sorted with the photos
 
 IPHONE = ("Apple", "iPhone 15 Pro")
 CAMERA = ("Canon", "Canon EOS R6")
@@ -361,17 +364,24 @@ def make_demo_library(folder: Path, progress: Optional[Callable[[int, int], None
         if progress:
             progress(i, len(shots))
     (folder / DAMAGED_NAME).write_bytes(b"\xff\xd8\xff\xe0 damaged during copy")  # shows up as skipped
+    (folder / _VERSION_FILE).write_text(str(DEMO_VERSION))
     return folder
 
 
 def demo_library_complete(folder: Path) -> bool:
-    """True when every demo file is already in ``folder``.
+    """True when every demo file is already in ``folder``, made by this version of the demo.
 
     Lets the app reuse an existing library, but rebuild one that was only half
-    written (the app closed mid-way), partly moved away by a "Move" sort, or
-    thinned out by the system cleaning its temporary folder.
+    written (the app closed mid-way), partly moved away by a "Move" sort,
+    thinned out by the system cleaning its temporary folder, or made by an
+    older version with different pictures.
     """
     folder = Path(folder)
+    try:
+        if (folder / _VERSION_FILE).read_text().strip() != str(DEMO_VERSION):
+            return False
+    except OSError:
+        return False
     names = [s.name for s in demo_shots()] + [DAMAGED_NAME]
     return all((folder / n).is_file() for n in names)
 

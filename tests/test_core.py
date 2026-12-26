@@ -534,6 +534,17 @@ def test_demo_library_complete_detects_missing_files(tmp_path):
     assert not demo.demo_library_complete(tmp_path / "nowhere")
 
 
+def test_demo_library_from_an_older_version_is_rebuilt(tmp_path):
+    from placesorter import demo
+    folder = demo.make_demo_library(tmp_path / "demo")
+    (folder / ".demo-version").write_text("1")      # made before the pictures changed
+    assert not demo.demo_library_complete(folder)
+    (folder / ".demo-version").unlink()             # made before versions were recorded
+    assert not demo.demo_library_complete(folder)
+    s = PhotoSortSession()                          # the stamp is hidden: never sorted
+    assert ".demo-version" not in {p.name for p in s.scan(demo.make_demo_library(folder), SortSettings())}
+
+
 def test_wheel_units_per_platform_and_tk_version():
     from placesorter.gui import wheel_units
     assert wheel_units(2, "darwin", 8.6) == -2          # Tk 8.6 on a Mac: small steps
