@@ -5,7 +5,7 @@ distance can be changed and re-previewed instantly without re-reading photos.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Union
@@ -13,6 +13,7 @@ from typing import Callable, List, Optional, Sequence, Union
 from .clustering import DistanceClusterer, KeepSeparatePolicy, PhotoGrouper, TimeMatchPolicy
 from .exif_reader import PhotoScanner
 from .models import Photo, SortPlan
+from .occasions import DEFAULT_COUNTRY, Occasion
 from .organizer import FileOrganizer, SortResult, TransferMode
 from .sorting import KeyGrouper, SortBy, make_key, nest_plans
 
@@ -30,6 +31,9 @@ class SortSettings:
     then_by: Optional[SortBy] = None  # sort by two things: folders by sort_by, subfolders by this
     date_granularity: str = "day"   # day, month or year (Date sort only)
     use_file_date: bool = True      # Date sort: fall back to the file's modified date
+    country: str = DEFAULT_COUNTRY  # Holiday sort: whose public holidays
+    occasions: List[Occasion] = field(default_factory=list)  # Holiday sort: your own days
+    occasion_window_days: int = 0   # Holiday sort: also count this many days either side
 
 
 class PhotoSortSession:
@@ -69,7 +73,9 @@ class PhotoSortSession:
     def _plan_by(self, sort_by: SortBy, settings: SortSettings) -> SortPlan:
         """One level of grouping, by place or by a metadata value."""
         if sort_by is not SortBy.PLACE:
-            key = make_key(sort_by, settings.date_granularity, settings.use_file_date)
+            key = make_key(sort_by, settings.date_granularity, settings.use_file_date,
+                           country=settings.country, occasions=settings.occasions,
+                           occasion_window_days=settings.occasion_window_days)
             return KeyGrouper(key, sort_by.value).plan(self.photos)
         policy = (TimeMatchPolicy(timedelta(minutes=settings.time_window_min))
                   if settings.match_no_gps_by_time else KeepSeparatePolicy())

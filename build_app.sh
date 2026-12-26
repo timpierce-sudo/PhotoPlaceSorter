@@ -31,6 +31,7 @@ rm -rf build dist "Photo Place Sorter.spec"
   --osx-bundle-identifier com.timpierce.photoplacesorter \
   --collect-all pillow_heif \
   --collect-all av \
+  --collect-all holidays \
   run.py
 
 echo

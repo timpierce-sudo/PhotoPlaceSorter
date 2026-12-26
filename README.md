@@ -1,7 +1,8 @@
 # Photo Place Sorter
 
 Sort a pile of photos and videos into folders by **where** they were taken,
-or by date, camera, photo-or-video, file type, orientation or size. It's a
+or by date, holiday or birthday, camera, photo-or-video, file type,
+orientation or size. It's a
 small desktop app for macOS, Windows and Linux, and it works completely
 offline: no map service and no account, and your files never leave your
 computer.
@@ -88,6 +89,7 @@ To sort by two things, also pick one in **then by** (`--then-by`): see
 | Place (GPS distance) | `place` (default) | `Place 01 - 2026-06-13 - 41.88277, -87.62256` | matched by time, otherwise `No GPS location` |
 | Photo or video | `media` | `Photos`, `Videos` | always known |
 | Date taken | `date` | `2026-06-13`, or `2026-06` / `2026` with `--date-by month\|year` | dated by the file's modified date and marked *estimated*; with that turned off (`--no-file-date`) they go to `Unknown date` |
+| Holiday or occasion | `occasion` | `Christmas Day 2025`, `Mom's birthday 2026`; every other day goes to `Other days` | dated by the file's modified date like *Date taken*; no date at all: `Unknown date` |
 | Camera / phone | `camera` | `Apple iPhone 15 Pro` | `Unknown camera` |
 | File type | `type` | `JPEG`, `HEIC`, `PNG`, `MOV`, `MP4` … | always known, read from the file |
 | Orientation | `orientation` | `Landscape`, `Portrait`, `Square` | always known; sideways photos and videos count the way they're shown |
@@ -97,6 +99,32 @@ Place folders are numbered in the order the places were first visited. The
 date comes from EXIF DateTimeOriginal, then DateTimeDigitized, then DateTime.
 In the preview, orange means estimated or matched by time, and red means the
 information is missing.
+
+### Holidays, birthdays and other occasions
+
+**Holiday or occasion** gives each holiday and special day its own folder,
+one per year, in calendar order. Choose whose holidays under **Holidays for**.
+It knows about 250 countries through the
+[holidays](https://pypi.org/project/holidays/) package, including days that
+move every year such as Easter, Mother's Day and Thanksgiving. Where a
+country lists them, popular days that aren't days off count too (in the US:
+Valentine's Day, Halloween, Christmas Eve and more).
+
+Add your own days with **Birthdays & occasions…**: a name and a date that
+repeats every year (a birthday) or happened once (a wedding). Yours come
+before a public holiday on the same day, and a February 29 birthday is
+celebrated on February 28 in other years. **Also count the day before and
+after** catches the night-before photos, but a day that's an occasion
+itself always keeps its own folder.
+
+Your occasions, country and that choice are remembered in a small settings
+file (`~/Library/Application Support/Photo Place Sorter/settings.json` on
+macOS, `%APPDATA%\Photo Place Sorter\settings.json` on Windows,
+`~/.config/photo-place-sorter/settings.json` on Linux). The command line uses
+them too, or takes `--country GB`, `--occasions days.json` and
+`--holiday-window 1`, where `days.json` looks like
+`[{"name": "Mom's birthday", "month": 6, "day": 14}]` (add `"year": 2025`
+for a one-time day).
 
 ### Sorting by two things
 
@@ -129,6 +157,7 @@ video files, then the output folder last:
 .venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/Trip-sorted --radius 50 --dry-run
 .venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/By-month --sort-by date --date-by month
 .venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/Sorted --sort-by media --then-by place
+.venv/bin/python -m placesorter.cli ~/Pictures/All ~/Pictures/Holidays --sort-by occasion --country US
 .venv/bin/python -m placesorter.cli IMG_0012.HEIC IMG_0013.HEIC ~/Desktop/More ~/Pictures/Sorted --move
 ```
 
@@ -146,7 +175,7 @@ Windows (in PowerShell, from this folder):
 ```powershell
 py -m venv .venv
 .venv\Scripts\pip install -r requirements.txt pyinstaller pyinstaller-hooks-contrib
-.venv\Scripts\pyinstaller --noconfirm --windowed --name "Photo Place Sorter" --collect-all pillow_heif --collect-all av run.py
+.venv\Scripts\pyinstaller --noconfirm --windowed --name "Photo Place Sorter" --collect-all pillow_heif --collect-all av --collect-all holidays run.py
 ```
 
 ## Development
@@ -167,7 +196,8 @@ terminal or editor.
 | `placesorter/exif_reader.py` | `ExifReader`, `PhotoScanner` | read GPS, date, camera and size from photos; find photo and video files |
 | `placesorter/video_reader.py` | `VideoReader`, `video_frame` | read date, GPS, camera, size and length from videos; grab preview frames |
 | `placesorter/clustering.py` | `DistanceClusterer`, `TimeMatchPolicy`, `KeepSeparatePolicy`, `PhotoGrouper` | group by distance, place no-GPS photos |
-| `placesorter/sorting.py` | `SortBy`, `MediaKey`, `DateKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `KeyGrouper` | group by photo/video, date, camera, type, orientation or size |
+| `placesorter/sorting.py` | `SortBy`, `MediaKey`, `DateKey`, `OccasionKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `KeyGrouper` | group by photo/video, date, holiday, camera, type, orientation or size |
+| `placesorter/occasions.py` | `Occasion`, `HolidayCalendar`, `load_settings` | public holidays per country, your own occasions, the remembered settings file |
 | `placesorter/organizer.py` | `FileOrganizer` | copy/move files, write CSV + GeoJSON |
 | `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the window and the command line |
 | `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache`, `add_play_badge` | preview images (and video frames), made in the background |

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
+from datetime import date
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Dict, List, Optional, Tuple
@@ -17,6 +18,8 @@ from . import theme
 from . import demo
 from .exif_reader import IMAGE_EXTENSIONS, MEDIA_EXTENSIONS
 from .models import Photo, PhotoGroup, Placement, SortPlan, count_items
+from .occasions import (HOLIDAYS_SUPPORTED, MONTHS, Occasion, country_choices, guess_country,
+                        load_occasions, load_settings, save_occasions, save_settings)
 from .organizer import SortResult, TransferMode
 from .service import PhotoSortSession, SortSettings
 from .sorting import DATE_GRANULARITIES, SortBy
@@ -439,6 +442,165 @@ class PreviewPanel(ttk.Frame):
             self.on_open(self._current)
 
 
+class OccasionsDialog(tk.Toplevel):
+    """A small window to add, change and remove birthdays and other occasions.
+
+    Every change is handed to ``on_change`` straight away (which saves it and
+    regroups), so there is no separate Save step to forget.
+    """
+
+    def __init__(self, parent: tk.Misc, fonts: "theme.Fonts", occasions: List[Occasion],
+                 on_change: Callable[[List[Occasion]], None]) -> None:
+        super().__init__(parent)
+        self.title("Birthdays and occasions")
+        self.update_idletasks()  # macOS sets the title bar's look only once the window exists
+        theme.light_title_bar(self)
+        self.configure(background=theme.BG)
+        self.transient(parent.winfo_toplevel())
+        self.resizable(False, False)
+        self.occasions = list(occasions)
+        self.on_change = on_change
+        self._editing: Optional[int] = None  # index being changed, or None when adding
+
+        outer, box = theme.card(self, padding=20)
+        outer.pack(fill=tk.BOTH, expand=True, padx=16, pady=16)
+        ttk.Label(box, text="Birthdays and occasions", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(box, text="Photos taken on these days get a folder of their own, such as "
+                            "“Mom's birthday 2025”.\nThey come before public holidays on the same day.",
+                  style="Hint.TLabel", justify=tk.LEFT).pack(anchor="w", pady=(4, 10))
+
+        self.tree = ttk.Treeview(box, columns=("name", "when"), show="headings", height=7,
+                                 selectmode="browse")
+        self.tree.heading("name", text="Name", anchor="w")
+        self.tree.heading("when", text="Date", anchor="w")
+        self.tree.column("name", width=230)
+        self.tree.column("when", width=190)
+        self.tree.pack(fill=tk.X)
+        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_select())
+
+        form = ttk.Frame(box)
+        form.pack(fill=tk.X, pady=(14, 0))
+        self.name_var = tk.StringVar()
+        self.month_var = tk.StringVar(value=MONTHS[0])
+        self.day_var = tk.StringVar(value="1")
+        self.repeats_var = tk.BooleanVar(value=True)
+        self.year_var = tk.StringVar()
+        ttk.Label(form, text="Name", style="Key.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(form, text="Month", style="Key.TLabel").grid(row=0, column=1, sticky="w", padx=(8, 0))
+        ttk.Label(form, text="Day", style="Key.TLabel").grid(row=0, column=2, sticky="w", padx=(8, 0))
+        self.name_entry = ttk.Entry(form, textvariable=self.name_var, width=22)
+        self.name_entry.grid(row=1, column=0, sticky="ew")
+        ttk.Combobox(form, textvariable=self.month_var, values=MONTHS, state="readonly", width=10).grid(
+            row=1, column=1, padx=(8, 0))
+        ttk.Spinbox(form, from_=1, to=31, textvariable=self.day_var, width=3).grid(row=1, column=2, padx=(8, 0))
+        form.columnconfigure(0, weight=1)
+        once = ttk.Frame(form)
+        once.grid(row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        ttk.Checkbutton(once, text="Every year", variable=self.repeats_var,
+                        command=self._on_repeats_changed).pack(side=tk.LEFT)
+        ttk.Label(once, text="or only in").pack(side=tk.LEFT, padx=(12, 6))
+        self.year_box = ttk.Spinbox(once, from_=1900, to=2100, textvariable=self.year_var, width=5)
+        self.year_box.pack(side=tk.LEFT)
+        self.error = ttk.Label(box, style="Hint.TLabel", foreground=theme.BAD)
+        self.error.pack(anchor="w", pady=(6, 0))
+
+        buttons = ttk.Frame(box)
+        buttons.pack(fill=tk.X, pady=(10, 0))
+        self.save_btn = ttk.Button(buttons, text="Add", style="Accent.TButton", command=self._save)
+        self.save_btn.pack(side=tk.LEFT)
+        self.new_btn = ttk.Button(buttons, text="New", command=self._clear_form)
+        self.remove_btn = ttk.Button(buttons, text="Remove", command=self._remove)
+        ttk.Button(buttons, text="Close", command=self.destroy).pack(side=tk.RIGHT)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.name_entry.bind("<Return>", lambda _e: self._save())
+
+        self._refresh()
+        self._clear_form()
+        self.name_entry.focus_set()
+
+    def _refresh(self) -> None:
+        """Show the occasions, in calendar order."""
+        self.occasions.sort(key=lambda o: (o.month, o.day, o.year or 0, o.name.lower()))
+        self.tree.delete(*self.tree.get_children())
+        for n, o in enumerate(self.occasions):
+            self.tree.insert("", tk.END, iid=str(n), values=(o.name, o.describe()))
+
+    def _on_repeats_changed(self) -> None:
+        self.year_box.state(["disabled"] if self.repeats_var.get() else ["!disabled"])
+        if not self.repeats_var.get() and not self.year_var.get().strip():
+            self.year_var.set(str(date.today().year))
+
+    def _on_select(self) -> None:
+        """Load the chosen occasion into the form, to change or remove it."""
+        sel = self.tree.selection()
+        if not sel:
+            return
+        self._editing = int(sel[0])
+        o = self.occasions[self._editing]
+        self.name_var.set(o.name)
+        self.month_var.set(MONTHS[o.month - 1])
+        self.day_var.set(str(o.day))
+        self.repeats_var.set(o.repeats)
+        self.year_var.set("" if o.repeats else str(o.year))
+        self._on_repeats_changed()
+        self.save_btn.configure(text="Save changes")
+        self.new_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.remove_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.error.configure(text="")
+
+    def _clear_form(self) -> None:
+        self._editing = None
+        self.tree.selection_remove(*self.tree.selection())
+        self.name_var.set("")
+        self.day_var.set("1")
+        self.repeats_var.set(True)
+        self.year_var.set("")
+        self._on_repeats_changed()
+        self.save_btn.configure(text="Add")
+        self.new_btn.pack_forget()
+        self.remove_btn.pack_forget()
+        self.error.configure(text="")
+
+    def _form_occasion(self) -> Tuple[Optional[Occasion], str]:
+        """The occasion typed into the form, or (None, what's wrong)."""
+        try:
+            day = int(self.day_var.get())
+        except ValueError:
+            return None, "The day should be a number from 1 to 31."
+        year = None
+        if not self.repeats_var.get():
+            try:
+                year = int(self.year_var.get())
+            except ValueError:
+                return None, "Type the year it happened, or tick Every year."
+        occasion = Occasion(self.name_var.get().strip(), MONTHS.index(self.month_var.get()) + 1, day, year)
+        problem = occasion.validate()
+        return (None, problem) if problem else (occasion, "")
+
+    def _save(self) -> None:
+        occasion, problem = self._form_occasion()
+        if occasion is None:
+            self.error.configure(text=problem)
+            return
+        if self._editing is None:
+            self.occasions.append(occasion)
+        else:
+            self.occasions[self._editing] = occasion
+        self._changed()
+        self._clear_form()
+        self.name_entry.focus_set()
+
+    def _remove(self) -> None:
+        if self._editing is not None:
+            del self.occasions[self._editing]
+            self._changed()
+            self._clear_form()
+
+    def _changed(self) -> None:
+        self._refresh()
+        self.on_change(list(self.occasions))
+
+
 NO_SUBFOLDERS = "Nothing (no subfolders)"  # the "then by" menu's first choice
 
 SORT_HINTS = {
@@ -496,6 +658,15 @@ class PlaceSorterApp:
         self.then_by_var = tk.StringVar(value=NO_SUBFOLDERS)  # second sort: subfolders
         self.date_by_var = tk.StringVar(value="day")
         self.use_file_date_var = tk.BooleanVar(value=True)
+        # Holiday sort: the country and your own occasions are remembered between runs.
+        saved = load_settings()
+        self._countries = dict(country_choices())  # code -> name
+        code = str(saved.get("country") or guess_country()).upper()
+        self.country_code = code if code in self._countries or not self._countries else guess_country()
+        self.country_var = tk.StringVar(value=self._countries.get(self.country_code, self.country_code))
+        self.occasion_window_var = tk.BooleanVar(value=bool(saved.get("occasion_window_days", 0)))
+        self.occasions: List[Occasion] = load_occasions()
+        self.occasion_hint = tk.StringVar()
         self.status_var = tk.StringVar(value="Choose a folder of photos and videos to start, or try the demo.")
         self._set_radius_m(100)
         self._update_radius_text()
@@ -511,7 +682,10 @@ class PlaceSorterApp:
                             sort_by=self._sort_by(),
                             then_by=self._then_by(),
                             date_granularity=self.date_by_var.get(),
-                            use_file_date=self.use_file_date_var.get())
+                            use_file_date=self.use_file_date_var.get(),
+                            country=self.country_code,
+                            occasions=list(self.occasions),
+                            occasion_window_days=1 if self.occasion_window_var.get() else 0)
 
     def _time_window_min(self) -> int:
         """The minutes box, kept usable whatever was typed into it.
@@ -685,19 +859,38 @@ class PlaceSorterApp:
         spin.bind("<Return>", lambda _e: self._on_options_changed())
         ttk.Label(nogps, text="min").pack(side=tk.LEFT)
 
-        self.date_opts = date = ttk.Frame(cell)
-        per = ttk.Frame(date)
+        self.date_opts = dated = ttk.Frame(cell)
+        per = ttk.Frame(dated)
         per.pack(fill=tk.X)
         ttk.Label(per, text="One folder per").pack(side=tk.LEFT)
         date_box = ttk.Combobox(per, textvariable=self.date_by_var, state="readonly",
                                 width=7, values=list(DATE_GRANULARITIES))
         date_box.pack(side=tk.LEFT, padx=(8, 0))
         date_box.bind("<<ComboboxSelected>>", lambda _e: self._on_options_changed())
-        ttk.Checkbutton(date, text="When a photo has no date, use the file's date (marked estimated)",
+        ttk.Checkbutton(dated, text="When a photo has no date, use the file's date (marked estimated)",
                         variable=self.use_file_date_var, command=self._on_options_changed).pack(
             anchor="w", pady=(10, 0))
-        ttk.Label(date, text="Photos with no date at all go to “Unknown date”.", style="Hint.TLabel").pack(
+        ttk.Label(dated, text="Photos with no date at all go to “Unknown date”.", style="Hint.TLabel").pack(
             anchor="w", pady=(6, 0))
+
+        self.occasion_opts = occ = ttk.Frame(cell)
+        which = ttk.Frame(occ)
+        which.pack(fill=tk.X)
+        ttk.Label(which, text="Holidays for").pack(side=tk.LEFT)
+        country_box = ttk.Combobox(which, textvariable=self.country_var, state="readonly", width=24,
+                                   values=sorted(self._countries.values()))
+        country_box.pack(side=tk.LEFT, padx=(8, 0))
+        country_box.bind("<<ComboboxSelected>>", lambda _e: self._on_country_changed())
+        if not HOLIDAYS_SUPPORTED:
+            country_box.state(["disabled"])
+        ttk.Button(which, text="Birthdays & occasions…", command=self._edit_occasions).pack(
+            side=tk.LEFT, padx=(10, 0))
+        ttk.Checkbutton(occ, text="Also count the day before and after (Christmas Eve, the night before)",
+                        variable=self.occasion_window_var, command=self._on_occasion_window_changed).pack(
+            anchor="w", pady=(10, 0))
+        ttk.Label(occ, textvariable=self.occasion_hint, style="Hint.TLabel", wraplength=520,
+                  justify=tk.LEFT).pack(anchor="w", pady=(6, 0))
+        self._update_occasion_hint()
 
         self.other_opts = ttk.Label(cell, style="Hint.TLabel", wraplength=480, justify=tk.LEFT)
 
@@ -822,6 +1015,51 @@ class PlaceSorterApp:
     def _on_options_changed(self) -> None:
         self._regroup()
 
+    # ---------- holidays and occasions ----------
+
+    def _on_country_changed(self) -> None:
+        names = {name: code for code, name in self._countries.items()}
+        self.country_code = names.get(self.country_var.get(), self.country_code)
+        self._remember({"country": self.country_code})
+        self._regroup()
+
+    def _on_occasion_window_changed(self) -> None:
+        self._remember({"occasion_window_days": 1 if self.occasion_window_var.get() else 0})
+        self._regroup()
+
+    def _edit_occasions(self) -> None:
+        """Open the Birthdays and occasions window (or bring it forward)."""
+        dialog = getattr(self, "_occasions_dialog", None)
+        if dialog is not None and dialog.winfo_exists():
+            dialog.lift()
+            return
+        self._occasions_dialog = OccasionsDialog(self.root, self.fonts, self.occasions, self._set_occasions)
+
+    def _set_occasions(self, occasions: List[Occasion]) -> None:
+        """Keep, save and use a changed list of occasions."""
+        self.occasions = occasions
+        try:
+            save_occasions(occasions)
+        except OSError as exc:
+            self.status_var.set(f"Couldn't save your occasions: {exc.strerror or exc}")
+        self._update_occasion_hint()
+        self._regroup()
+
+    def _remember(self, updates: dict) -> None:
+        """Save a setting for next time; a read-only settings folder isn't worth an error box."""
+        try:
+            save_settings(updates)
+        except OSError:
+            pass
+
+    def _update_occasion_hint(self) -> None:
+        n = len(self.occasions)
+        mine = (f"{plural(n, 'occasion')} of your own (yours come before holidays). " if n else
+                "Add birthdays, anniversaries and other days with “Birthdays & occasions…”. ")
+        rest = ("Photos from other days go to “Other days”." if HOLIDAYS_SUPPORTED else
+                "Public holidays need one more package: pip install holidays")
+        self.occasion_hint.set(mine + rest)
+
     def _on_sort_by_changed(self) -> None:
         self._update_then_choices()
         self._show_sort_options()
@@ -839,24 +1077,23 @@ class PlaceSorterApp:
     def _show_sort_options(self) -> None:
         """Show the options for the chosen sorts, keeping the card's height steady.
 
-        Place and Date have settings of their own; when both are chosen, both
-        sets are shown. Other sorts just get a line explaining them.
+        Place, Date and Holiday have settings of their own; when two are chosen,
+        both sets are shown. Other sorts just get a line explaining them.
         """
         sorts = [s for s in (self._sort_by(), self._then_by()) if s is not None]
-        for w in (self.place_opts, self.date_opts, self.other_opts):
+        for w in (self.place_opts, self.date_opts, self.occasion_opts, self.other_opts):
             w.grid_remove()
         row = 0
-        if SortBy.PLACE in sorts:
-            self.place_opts.grid(row=row, column=0, sticky="nsew")
-            row += 1
-        if SortBy.DATE in sorts:
-            self.date_opts.grid(row=row, column=0, sticky="nsew", pady=(12, 0) if row else 0)
-            row += 1
+        for sort, opts in ((SortBy.PLACE, self.place_opts), (SortBy.DATE, self.date_opts),
+                           (SortBy.OCCASION, self.occasion_opts)):
+            if sort in sorts:
+                opts.grid(row=row, column=0, sticky="nsew", pady=(12, 0) if row else 0)
+                row += 1
         if not row:
             self.other_opts.configure(text="\n".join(SORT_HINTS[s] for s in sorts))
             self.other_opts.grid(row=0, column=0, sticky="nw")
         self.options_cell.update_idletasks()
-        tallest = max(self.place_opts.winfo_reqheight(), self.date_opts.winfo_reqheight())
+        tallest = max(w.winfo_reqheight() for w in (self.place_opts, self.date_opts, self.occasion_opts))
         self.options_cell.rowconfigure(0, minsize=tallest)
 
     def _sort_by(self) -> SortBy:

@@ -801,3 +801,136 @@ def test_then_by_menu_skips_the_first_choice():
         assert app.then_by_var.get() == NO_SUBFOLDERS and app.settings().then_by is None
     finally:
         root.destroy()
+
+
+# ---------------------------------------------------------------- holidays and occasions
+
+from placesorter.occasions import (HOLIDAYS_SUPPORTED, Occasion, load_occasions, load_occasions_file,  # noqa: E402
+                                   load_settings, save_occasions, save_settings)
+from placesorter.sorting import OccasionKey  # noqa: E402
+
+needs_holidays = pytest.mark.skipif(not HOLIDAYS_SUPPORTED, reason="the holidays package isn't installed")
+
+
+def _occasion_folders(photos, **kw):
+    plan = KeyGrouper(OccasionKey(**kw), "occasion").plan(photos)
+    return {g.folder_name(): sorted(p.name for p in g.photos) for g in plan.groups}
+
+
+@needs_holidays
+def test_holiday_folders_by_country_and_year():
+    photos = [M("xmas.jpg", datetime(2025, 12, 25, 10)), M("boxing.jpg", datetime(2025, 12, 26, 9)),
+              M("ween.jpg", datetime(2024, 10, 31, 19)), M("tue.jpg", datetime(2025, 6, 3, 12))]
+    us = _occasion_folders(photos, country="US")
+    assert us == {"Christmas Day 2025": ["xmas.jpg"], "Halloween 2024": ["ween.jpg"],
+                  "Other days": ["boxing.jpg", "tue.jpg"]}
+    gb = _occasion_folders(photos, country="GB")
+    assert gb["Boxing Day 2025"] == ["boxing.jpg"] and "Halloween 2024" not in gb
+    plan = KeyGrouper(OccasionKey(country="US"), "occasion").plan(photos)
+    assert [g.folder_name() for g in plan.groups] == ["Halloween 2024", "Christmas Day 2025", "Other days"]
+
+
+@needs_holidays
+def test_holiday_window_counts_neighbouring_days_but_not_over_a_real_holiday():
+    photos = [M("eve.jpg", datetime(2025, 12, 24, 21)), M("after.jpg", datetime(2025, 12, 26, 9)),
+              M("far.jpg", datetime(2025, 12, 28, 9))]
+    folders = _occasion_folders(photos, country="US", window_days=1)
+    # Christmas Eve is a holiday of its own, so it keeps its own folder.
+    assert folders == {"Christmas Eve 2025": ["eve.jpg"], "Christmas Day 2025": ["after.jpg"],
+                       "Other days": ["far.jpg"]}
+
+
+def test_own_occasions_beat_holidays_and_handle_years_and_leap_days():
+    occasions = [Occasion("Sam's birthday", 12, 25), Occasion("Wedding", 5, 3, 2025),
+                 Occasion("Leap baby", 2, 29)]
+    photos = [M("bday.jpg", datetime(2025, 12, 25, 10)), M("wed.jpg", datetime(2025, 5, 3, 15)),
+              M("wed_other_year.jpg", datetime(2024, 5, 3, 15)), M("leap.jpg", datetime(2025, 2, 28, 12)),
+              M("undated.jpg")]
+    folders = _occasion_folders(photos, country="US", occasions=occasions)
+    assert folders["Sam's birthday 2025"] == ["bday.jpg"]
+    assert folders["Wedding 2025"] == ["wed.jpg"] and "Wedding 2024" not in folders
+    assert folders["Leap baby 2025"] == ["leap.jpg"]
+    assert folders["Unknown date"] == ["undated.jpg"]
+
+
+def test_occasion_uses_file_date_marked_estimated():
+    photo = M("scan.jpg", modified=datetime(2025, 7, 4, 12))
+    assert OccasionKey(country="US").key(photo)[2] is Placement.ESTIMATED
+    assert OccasionKey(country="US", use_file_date=False).key(photo) is None
+
+
+def test_occasion_validation_and_wording():
+    assert Occasion("", 1, 1).validate() == "Give the occasion a name."
+    assert "doesn't have a day 30" in Occasion("x", 2, 30).validate()
+    assert Occasion("x", 2, 29).validate() is None              # repeating: fine
+    assert "in 2025" in Occasion("x", 2, 29, 2025).validate()   # 2025 isn't a leap year
+    assert Occasion("Mom", 6, 14).describe() == "June 14, every year"
+    assert Occasion("Wedding", 5, 3, 2025).describe() == "May 3, 2025"
+
+
+def test_settings_file_round_trip_and_damage(tmp_path):
+    path = tmp_path / "s" / "settings.json"
+    save_occasions([Occasion("Mom", 6, 14), Occasion("Wedding", 5, 3, 2025)], path)
+    save_settings({"country": "GB"}, path)          # merged, not replaced
+    assert load_settings(path)["country"] == "GB"
+    assert [o.name for o in load_occasions(path)] == ["Mom", "Wedding"]
+    path.write_text("{not json")
+    assert load_settings(path) == {} and load_occasions(path) == []
+
+
+def test_occasions_file_for_the_command_line(tmp_path):
+    good = tmp_path / "days.json"
+    good.write_text(json.dumps([{"name": "Mom", "month": 6, "day": 14}, {"name": "Wed", "month": 5, "day": 3,
+                                                                        "year": 2025}]))
+    assert [o.year for o in load_occasions_file(good)] == [None, 2025]
+    bad = tmp_path / "bad.json"
+    bad.write_text(json.dumps([{"name": "Nope", "month": 2, "day": 31}]))
+    with pytest.raises(ValueError, match="occasion 1"):
+        load_occasions_file(bad)
+
+
+@needs_holidays
+def test_cli_sort_by_occasion(tmp_path, capsys):
+    from placesorter.cli import main
+    src = tmp_path / "src"
+    src.mkdir()
+    make_photo(src / "xmas.jpg", taken=datetime(2025, 12, 25, 10))
+    make_photo(src / "bday.jpg", taken=datetime(2025, 6, 14, 10))
+    days = tmp_path / "days.json"
+    days.write_text(json.dumps([{"name": "Mom's birthday", "month": 6, "day": 14}]))
+    assert main([str(src), str(tmp_path / "out"), "--dry-run", "--sort-by", "occasion",
+                 "--country", "us", "--occasions", str(days)]) == 0
+    out = capsys.readouterr().out
+    assert "Mom's birthday 2025  (1 photo)" in out and "Christmas Day 2025  (1 photo)" in out
+    with pytest.raises(SystemExit) as e:
+        main([str(src), str(tmp_path / "out"), "--sort-by", "occasion", "--country", "Narnia"])
+    assert e.value.code == 2
+
+
+def test_occasions_window_adds_edits_and_removes(tmp_path):
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    try:
+        from placesorter.gui import PlaceSorterApp
+        app = PlaceSorterApp(root)
+        app.sort_by_var.set(SortBy.OCCASION.label)
+        app._on_sort_by_changed()
+        assert app.occasion_opts.winfo_manager() == "grid"       # its options are on show
+        app._edit_occasions()
+        d = app._occasions_dialog
+        d.name_var.set("Sam's birthday"); d.month_var.set("June"); d.day_var.set("14"); d._save()
+        d.name_var.set("Bad"); d.month_var.set("February"); d.day_var.set("30"); d._save()
+        assert "February" in d.error.cget("text") and len(app.occasions) == 1
+        d.tree.selection_set("0"); d._on_select()
+        d.name_var.set("Sam's party"); d._save()                 # edits in place
+        assert [o.name for o in app.occasions] == ["Sam's party"]
+        assert [o.name for o in load_occasions()] == ["Sam's party"]   # saved for next time
+        assert app.settings().occasions[0].name == "Sam's party"
+        d.tree.selection_set("0"); d._on_select(); d._remove()
+        assert app.occasions == [] and load_occasions() == []
+    finally:
+        root.destroy()

@@ -1,5 +1,8 @@
 """Command-line use:  python -m placesorter.cli SOURCE [SOURCE ...] OUTPUT [--sort-by date] [--move]
 
+Sorting by holiday or occasion uses the country and occasions saved in the app,
+unless ``--country`` or ``--occasions FILE.json`` is given.
+
 Prints the plan (one line per folder), then copies or moves the photos unless
 ``--dry-run`` is given. Exit code 0 on success, 1 if any photo failed, 2 for
 bad arguments.
@@ -11,6 +14,8 @@ import sys
 from pathlib import Path
 
 from .models import count_items
+from .occasions import (HOLIDAYS_SUPPORTED, country_choices, guess_country, load_occasions,
+                        load_occasions_file, load_settings)
 from .organizer import TransferMode
 from .service import PhotoSortSession, SortSettings
 from .sorting import DATE_GRANULARITIES, SortBy
@@ -31,6 +36,15 @@ def _build_parser() -> argparse.ArgumentParser:
                     help="with --sort-by date: one folder per day, month or year (default day)")
     ap.add_argument("--no-file-date", action="store_true",
                     help="with --sort-by date: don't use the file's modified date for photos without one")
+    ap.add_argument("--country", default=None, metavar="CODE",
+                    help="with --sort-by occasion: whose public holidays, as a 2-letter code like US or GB "
+                         "(default: the one chosen in the app, else your computer's region)")
+    ap.add_argument("--occasions", type=Path, default=None, metavar="FILE.json",
+                    help="with --sort-by occasion: birthdays and other days from this JSON file, e.g. "
+                         '[{"name": "Mom\'s birthday", "month": 6, "day": 14}] '
+                         "(default: the ones saved in the app)")
+    ap.add_argument("--holiday-window", type=int, default=0, choices=range(0, 4), metavar="DAYS",
+                    help="with --sort-by occasion: also count photos this many days before or after (0-3, default 0)")
     ap.add_argument("--radius", type=float, default=100.0, help="metres; photos this close are grouped (default 100)")
     ap.add_argument("--no-time-match", action="store_true", help="always put photos without GPS in 'No GPS location'")
     ap.add_argument("--time-window", type=float, default=30.0, help="minutes for matching no-GPS photos by time (default 30)")
@@ -58,6 +72,14 @@ def main(argv=None) -> int:
         ap.error("--time-window can't be negative")
     if a.then_by and a.then_by == a.sort_by:
         ap.error("--then-by must be different from --sort-by")
+    saved = load_settings()
+    country = (a.country or saved.get("country") or guess_country()).upper()
+    if a.country and HOLIDAYS_SUPPORTED and country not in {c for c, _ in country_choices()}:
+        ap.error(f"unknown --country {a.country}; use a 2-letter code such as US, GB or CA")
+    try:
+        occasions = load_occasions_file(a.occasions) if a.occasions else load_occasions()
+    except ValueError as exc:
+        ap.error(str(exc))
 
     settings = SortSettings(radius_m=a.radius, match_no_gps_by_time=not a.no_time_match,
                             time_window_min=a.time_window, recursive=not a.no_subfolders,
@@ -65,7 +87,9 @@ def main(argv=None) -> int:
                             sort_by=SortBy(a.sort_by),
                             then_by=SortBy(a.then_by) if a.then_by else None,
                             date_granularity=a.date_by,
-                            use_file_date=not a.no_file_date)
+                            use_file_date=not a.no_file_date,
+                            country=country, occasions=occasions,
+                            occasion_window_days=a.holiday_window)
     session = PhotoSortSession()
     session.scan(a.sources, settings, exclude=a.output)  # never re-sort an earlier output
     plan = session.build_plan(settings)
