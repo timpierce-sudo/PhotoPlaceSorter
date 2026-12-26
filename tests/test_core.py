@@ -456,8 +456,9 @@ def test_demo_library_covers_every_case(tmp_path):
 
 def test_display_path_uses_tilde_for_home():
     from placesorter.gui import display_path
-    assert display_path(Path.home() / "Pictures" / "Trip") == "~/Pictures/Trip"
-    assert display_path("/Volumes/Card/DCIM") == "/Volumes/Card/DCIM"
+    assert display_path(Path.home() / "Pictures" / "Trip") == str(Path("~", "Pictures", "Trip"))
+    assert display_path(Path.home()) == "~"
+    assert display_path("/Volumes/Card/DCIM") == str(Path("/Volumes/Card/DCIM"))
 
 
 # ---------- fixes from the code review ----------

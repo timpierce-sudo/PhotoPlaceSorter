@@ -32,11 +32,14 @@ except Exception:  # pragma: no cover - depends on install
     ImageTk = None
 
 def display_path(path) -> str:
-    """A path as people read it: '~/Pictures/Trip' rather than '/Users/me/Pictures/Trip'."""
+    """A path as people read it: '~/Pictures/Trip' rather than '/Users/me/Pictures/Trip'.
+
+    Uses the system's own separator, so Windows shows '~\\Pictures\\Trip'.
+    """
     p = Path(path).expanduser()
     home = Path.home()
     try:
-        return "~/" + str(p.relative_to(home)) if p != home else "~"
+        return str(Path("~") / p.relative_to(home)) if p != home else "~"
     except ValueError:
         return str(p)
 
