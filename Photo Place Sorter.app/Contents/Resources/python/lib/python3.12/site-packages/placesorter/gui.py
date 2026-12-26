@@ -325,8 +325,8 @@ class PreviewPanel(ttk.Frame):
         c, x, y = self.empty, 2, 8
         c.create_rectangle(x, y, x + 120, y + 92, fill=theme.TILE, outline=theme.BORDER, width=2)
         c.create_polygon(x + 10, y + 80, x + 48, y + 38, x + 72, y + 62, x + 86, y + 50, x + 110, y + 80,
-                         fill="#c9d6ea", outline="")
-        c.create_oval(x + 80, y + 14, x + 100, y + 34, fill="#f6d488", outline="")
+                         fill=theme.ART_HILL, outline="")
+        c.create_oval(x + 80, y + 14, x + 100, y + 34, fill=theme.ART_SUN, outline="")
 
     def _scrolled(self, first, last) -> None:
         if float(first) <= 0.0 and float(last) >= 1.0:
@@ -546,18 +546,18 @@ class PlaceSorterApp:
     def _build_ui(self) -> None:
         """Header, the two step cards, the action buttons, the list and preview, the status bar."""
         self._build_header()
-        body = ttk.Frame(self.root, style="App.TFrame", padding=(16, 14, 16, 10))
+        body = ttk.Frame(self.root, style="App.TFrame", padding=(20, 16, 20, 12))
         body.pack(fill=tk.BOTH, expand=True)
 
         steps = ttk.Frame(body, style="App.TFrame")
         steps.pack(fill=tk.X)
         steps.columnconfigure(0, weight=5, uniform="steps")
         steps.columnconfigure(1, weight=6, uniform="steps")
-        self._build_step_photos(steps).grid(row=0, column=0, sticky="nsew", padx=(0, 7))
-        self._build_step_grouping(steps).grid(row=0, column=1, sticky="nsew", padx=(7, 0))
+        self._build_step_photos(steps).grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        self._build_step_grouping(steps).grid(row=0, column=1, sticky="nsew", padx=(8, 0))
 
         actions = ttk.Frame(body, style="App.TFrame")
-        actions.pack(fill=tk.X, pady=(14, 10))
+        actions.pack(fill=tk.X, pady=(12, 10))
         self.sort_btn = ttk.Button(actions, text="Sort photos into folders", style="Accent.TButton",
                                    command=self._sort)
         self.sort_btn.pack(side=tk.LEFT)
@@ -572,7 +572,7 @@ class PlaceSorterApp:
         panes = ttk.PanedWindow(body, orient=tk.HORIZONTAL)
         panes.pack(fill=tk.BOTH, expand=True)
         list_card, list_inner = theme.card(panes, padding=0)
-        preview_card, preview_inner = theme.card(panes, padding=16)
+        preview_card, preview_inner = theme.card(panes, padding=20)
         self.preview = PreviewPanel(preview_inner, self.fonts, on_pick=self._select_photo,
                                     on_open=self._open_path)
         self.preview.pack(fill=tk.BOTH, expand=True)
@@ -589,12 +589,13 @@ class PlaceSorterApp:
         self._build_list(list_inner)
 
         bottom = ttk.Frame(body, style="App.TFrame")
-        bottom.pack(fill=tk.X, pady=(10, 0))
+        # Packed at the bottom before the list, so a short window shrinks the list, not the status line.
+        bottom.pack(side=tk.BOTTOM, fill=tk.X, pady=(10, 0), before=panes)
         ttk.Label(bottom, textvariable=self.status_var, style="App.TLabel").pack(side=tk.LEFT)
         self.progress = ttk.Progressbar(bottom, mode="determinate", length=200)  # shown while working
 
     def _build_header(self) -> None:
-        header = ttk.Frame(self.root, padding=(18, 12, 18, 12))
+        header = ttk.Frame(self.root, padding=(22, 14, 22, 14))
         header.pack(fill=tk.X)
         logo = tk.Canvas(header, width=40, height=40, background=theme.CARD, highlightthickness=0, bd=0)
         logo.create_oval(2, 2, 38, 38, fill=theme.ACCENT, outline="")
@@ -610,9 +611,9 @@ class PlaceSorterApp:
         ttk.Label(header, text=f"v{__version__}  ·  works offline", style="Hint.TLabel").pack(side=tk.RIGHT)
         tk.Frame(self.root, height=1, background=theme.BORDER).pack(fill=tk.X)
 
-    def _build_step_photos(self, parent) -> tk.Frame:
+    def _build_step_photos(self, parent) -> ttk.Frame:
         """Card 1: what to sort, where to put it, copy or move."""
-        outer, box = theme.card(parent, padding=16)
+        outer, box = theme.card(parent, padding=20)
         theme.step_heading(box, 1, "Choose photos and videos", self.fonts).grid(row=0, column=0, columnspan=3,
                                                                       sticky="w", pady=(0, 10))
         ttk.Label(box, text="Folder or files to sort", style="Key.TLabel").grid(row=1, column=0, columnspan=3, sticky="w")
@@ -636,9 +637,9 @@ class PlaceSorterApp:
         box.columnconfigure(0, weight=1)
         return outer
 
-    def _build_step_grouping(self, parent) -> tk.Frame:
+    def _build_step_grouping(self, parent) -> ttk.Frame:
         """Card 2: the two Sort by menus, and the options for the chosen sorts."""
-        outer, box = theme.card(parent, padding=16)
+        outer, box = theme.card(parent, padding=20)
         theme.step_heading(box, 2, "How to group", self.fonts).grid(row=0, column=0, sticky="w", pady=(0, 10))
         sortrow = ttk.Frame(box)
         sortrow.grid(row=1, column=0, sticky="w")
