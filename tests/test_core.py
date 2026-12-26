@@ -934,3 +934,101 @@ def test_occasions_window_adds_edits_and_removes(tmp_path):
         assert app.occasions == [] and load_occasions() == []
     finally:
         root.destroy()
+
+
+# ---------------------------------------------------------------- main colour
+
+from placesorter.colors import COLOR_NAMES, dominant_color, photo_color  # noqa: E402
+from placesorter.sorting import ColorKey  # noqa: E402
+
+
+@pytest.mark.parametrize("rgb,name", [((220, 30, 30), "Red"), ((240, 140, 30), "Orange"), ((240, 220, 40), "Yellow"),
+                                      ((60, 170, 70), "Green"), ((20, 170, 170), "Teal"), ((30, 80, 220), "Blue"),
+                                      ((140, 60, 210), "Purple"), ((240, 120, 200), "Pink"), ((120, 70, 30), "Brown"),
+                                      ((128, 128, 128), "Black & white"), ((5, 5, 5), "Black & white"),
+                                      ((250, 250, 250), "Black & white")])
+def test_dominant_color_families(rgb, name):
+    assert dominant_color(Image.new("RGB", (120, 80), rgb)) == name
+
+
+def test_dominant_color_mostly_grey_or_mostly_colour():
+    img = Image.new("RGB", (100, 100), (128, 128, 128))
+    img.paste((30, 80, 220), (0, 0, 100, 10))       # 10% blue: still black and white
+    assert dominant_color(img) == "Black & white"
+    img.paste((30, 80, 220), (0, 0, 100, 40))       # 40% blue: blue
+    assert dominant_color(img) == "Blue"
+    two = Image.new("RGB", (100, 100), (60, 170, 70))
+    two.paste((30, 80, 220), (0, 0, 100, 30))       # more green than blue
+    assert dominant_color(two) == "Green"
+
+
+def test_photo_color_from_files(tmp_path):
+    red = tmp_path / "red.jpg"
+    Image.new("RGB", (300, 200), (220, 30, 30)).save(red, quality=90)
+    assert photo_color(red) == "Red"
+    broken = tmp_path / "broken.jpg"
+    broken.write_bytes(b"not a picture")
+    assert photo_color(broken) is None
+
+
+@needs_av
+def test_photo_color_from_video_frame(tmp_path):
+    assert photo_color(make_video(tmp_path / "clip.mp4")) == "Blue"
+
+
+def test_color_sort_reads_once_in_rainbow_order(tmp_path):
+    for name, rgb in [("a_blue.jpg", (30, 80, 220)), ("b_red.jpg", (220, 30, 30)), ("c_grey.png", (128, 128, 128)),
+                      ("d_blue.jpg", (40, 90, 230))]:
+        Image.new("RGB", (200, 150), rgb).save(tmp_path / name)
+    (tmp_path / "e_broken.jpg").write_bytes(b"\xff\xd8\xff\xe0 broken")
+    s = PhotoSortSession()
+    settings = SortSettings(sort_by=SortBy.COLOR)
+    s.scan(tmp_path, settings)
+    assert s.needs_colors(settings) and not s.needs_colors(SortSettings())   # only for a colour sort
+    steps = []
+    assert s.ensure_colors(progress=lambda i, n: steps.append((i, n))) == 4  # the broken one is skipped as unreadable
+    assert steps[-1] == (4, 4) and not s.needs_colors(settings)
+    assert s.ensure_colors() == 0                                            # read once, then kept
+    plan = s.build_plan(settings)
+    assert [g.folder_name() for g in plan.groups] == ["Red", "Blue", "Black & white"]
+    assert [p.name for p in plan.unreadable] == ["e_broken.jpg"]
+
+
+def test_color_key_unknown_and_order():
+    assert ColorKey().key(M("x.jpg")) is None                 # not read yet
+    assert ColorKey().key(Photo(path=Path("y.jpg"), color="")) is None   # couldn't tell
+    assert ColorKey().key(Photo(path=Path("z.jpg"), color="Teal"))[1] == COLOR_NAMES.index("Teal")
+
+
+def test_color_reading_can_be_cancelled(tmp_path):
+    for n in range(6):
+        Image.new("RGB", (100, 100), (220, 30, 30)).save(tmp_path / f"{n}.jpg")
+    s = PhotoSortSession()
+    s.scan(tmp_path, SortSettings())
+    assert s.ensure_colors(cancelled=lambda: True) == 0
+    assert all(p.color is None for p in s.photos)              # nothing half-done; it can run again later
+    assert s.ensure_colors() == 6
+
+
+def test_demo_colors_and_color_then_date(tmp_path):
+    from placesorter.demo import make_demo_library
+    s = PhotoSortSession()
+    s.scan(make_demo_library(tmp_path / "demo"), SortSettings())
+    by_color = SortSettings(sort_by=SortBy.COLOR, then_by=SortBy.DATE)
+    s.ensure_colors()
+    plan = s.build_plan(by_color)
+    names = [g.folder_name() for g in plan.groups]
+    assert names == ["Orange", "Green", "Blue", "Brown", "Black & white"]   # sunset, zoo, sky, museum, b&w
+    orange = plan.groups[0]
+    assert [c.folder_name() for c in orange.children] == ["2026-06-14"]
+
+
+def test_cli_sort_by_color(tmp_path, capsys):
+    from placesorter.cli import main
+    src = tmp_path / "src"
+    src.mkdir()
+    Image.new("RGB", (200, 150), (60, 170, 70)).save(src / "leaf.jpg")
+    Image.new("RGB", (200, 150), (240, 220, 40)).save(src / "sun.jpg")
+    assert main([str(src), str(tmp_path / "out"), "--dry-run", "--sort-by", "color"]) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Yellow") and out[1].startswith("Green")

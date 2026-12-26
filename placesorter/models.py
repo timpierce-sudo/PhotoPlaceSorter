@@ -86,6 +86,7 @@ class Photo:
     date_source: str = ""                 # "exif" (photo) or "metadata" (video) when taken_at was recorded
     kind: str = "photo"                   # "photo" or "video"
     duration: Optional[float] = None      # videos: length in seconds
+    color: Optional[str] = None           # main colour; None = not read yet, "" = couldn't tell
 
     @property
     def name(self) -> str:

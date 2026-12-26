@@ -612,6 +612,8 @@ SORT_HINTS = {
                         "counted the way they're shown.",
     SortBy.SIZE: "Folders by resolution, from Small (under 2 MP) to Very large (20+ MP). "
                  "A 1080p video is about 2 MP, a 4K video about 8 MP.",
+    SortBy.COLOR: "One folder per main color, from Red to Pink, then Brown and “Black & white”. "
+                  "Colors are read the first time you choose this, then kept.",
 }
 
 
@@ -1107,7 +1109,29 @@ class PlaceSorterApp:
     def _regroup(self) -> None:
         self._regroup_job = None
         if self.session.photos and not self.task.running:
+            self._show_grouping()
+
+    def _show_grouping(self) -> None:
+        """Group the scanned files with the current choices and show the result.
+
+        A colour sort first needs each picture's colour. That's read once, in the
+        background with a progress bar, and kept, so regrouping stays instant.
+        """
+        settings = self.settings()
+        if not self.session.needs_colors(settings):
+            self._show_plan(self.session.build_plan(settings))
+            return
+        self.status_var.set("Reading colors…")
+
+        def done(_count, error):
+            self._refresh_buttons()
+            if error:
+                messagebox.showerror(APP_NAME, f"Could not read the colors:\n{error}")
+            # Shown even after Cancel: files not read yet go to "Unknown color" until the next regroup.
             self._show_plan(self.session.build_plan(self.settings()))
+
+        self.task.start(self.session.ensure_colors, done, self._on_progress)
+        self._refresh_buttons()
 
     def load_demo(self, folder: Optional[Path] = None) -> None:
         """Make the made-up photo library (if needed) and preview it."""
@@ -1166,7 +1190,7 @@ class PlaceSorterApp:
                 self._clear_list()
                 self.status_var.set("No photos or videos found there.")
                 return
-            self._show_plan(self.session.build_plan(self.settings()))
+            self._show_grouping()
 
         self.task.start(work, done, self._on_progress)
         self._refresh_buttons()

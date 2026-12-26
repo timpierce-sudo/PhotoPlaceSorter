@@ -92,6 +92,9 @@ def main(argv=None) -> int:
                             occasion_window_days=a.holiday_window)
     session = PhotoSortSession()
     session.scan(a.sources, settings, exclude=a.output)  # never re-sort an earlier output
+    if session.needs_colors(settings):
+        print("Reading colors…", file=sys.stderr)
+        session.ensure_colors()
     plan = session.build_plan(settings)
     for g in plan.groups:
         print(f"{g.folder_name()}  ({count_items(g.photos)})")

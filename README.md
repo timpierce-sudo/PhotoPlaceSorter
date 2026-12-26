@@ -1,11 +1,10 @@
 # Photo Place Sorter
 
 Sort a pile of photos and videos into folders by **where** they were taken,
-or by date, holiday or birthday, camera, photo-or-video, file type,
-orientation or size. It's a
-small desktop app for macOS, Windows and Linux, and it works completely
-offline: no map service and no account, and your files never leave your
-computer.
+or by date, holiday or birthday, main color, camera, photo-or-video, file
+type, orientation or size. It's a small desktop app for macOS, Windows and
+Linux, and it works completely offline: no map service and no account, and
+your files never leave your computer.
 
 ![Photo Place Sorter sorting a weekend of photos and videos by place, then into Photos and Videos folders with places inside, then by date](docs/images/demo.gif)
 
@@ -33,7 +32,8 @@ python3 -m venv .venv
 `--demo` opens the app on a made-up "weekend in Chicago": about 30 drawn
 pictures and 3 short videos with realistic metadata. It includes iPhone photos
 and videos with GPS, a camera without GPS, indoor shots with no GPS fix,
-screenshots with no metadata and one damaged file. Without `--demo`, press **Try demo photos** in the empty window.
+screenshots with no metadata, a black-and-white shot, a sunset and one
+damaged file. Without `--demo`, press **Try demo photos** in the empty window.
 Nothing is copied until you press **Sort photos into folders**.
 
 On Windows use `py -m venv .venv` and `.venv\Scripts\python run.py --demo`.
@@ -94,11 +94,26 @@ To sort by two things, also pick one in **then by** (`--then-by`): see
 | File type | `type` | `JPEG`, `HEIC`, `PNG`, `MOV`, `MP4` … | always known, read from the file |
 | Orientation | `orientation` | `Landscape`, `Portrait`, `Square` | always known; sideways photos and videos count the way they're shown |
 | Size (resolution) | `size` | `Small (under 2 MP)` … `Very large (20+ MP)` | always known; a 1080p video is about 2 MP, 4K about 8 MP |
+| Main color | `color` | `Red`, `Orange`, `Yellow`, `Green`, `Teal`, `Blue`, `Purple`, `Pink`, `Brown`, `Black & white` | always known, read from the picture; files that can't be decoded go to `Unknown color` |
 
 Place folders are numbered in the order the places were first visited. The
 date comes from EXIF DateTimeOriginal, then DateTimeDigitized, then DateTime.
 In the preview, orange means estimated or matched by time, and red means the
 information is missing.
+
+### Main color
+
+**Main color** looks at each picture (videos: a frame a tenth of the way in)
+and files it by its strongest color. Nearly grey or black pixels count as
+neutral, and a picture that's almost all neutral goes to `Black & white`.
+Every other pixel votes for its color family, vivid and bright pixels a
+little louder than pale ones, so the color covering most of the picture
+usually wins: a beach photo with a big sky is `Blue`. Dark oranges and reds
+count as `Brown`. Colors are read the first time you choose this sort, from a
+small copy of each picture, several at a time, with a progress bar and
+**Cancel**: a few seconds for a few hundred JPEGs, longer for large HEIC files
+that have no built-in preview. They're kept, so changing other options stays
+instant.
 
 ### Holidays, birthdays and other occasions
 
@@ -158,6 +173,7 @@ video files, then the output folder last:
 .venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/By-month --sort-by date --date-by month
 .venv/bin/python -m placesorter.cli ~/Pictures/Trip ~/Pictures/Sorted --sort-by media --then-by place
 .venv/bin/python -m placesorter.cli ~/Pictures/All ~/Pictures/Holidays --sort-by occasion --country US
+.venv/bin/python -m placesorter.cli ~/Pictures/All ~/Pictures/By-color --sort-by color --then-by date
 .venv/bin/python -m placesorter.cli IMG_0012.HEIC IMG_0013.HEIC ~/Desktop/More ~/Pictures/Sorted --move
 ```
 
@@ -196,7 +212,8 @@ terminal or editor.
 | `placesorter/exif_reader.py` | `ExifReader`, `PhotoScanner` | read GPS, date, camera and size from photos; find photo and video files |
 | `placesorter/video_reader.py` | `VideoReader`, `video_frame` | read date, GPS, camera, size and length from videos; grab preview frames |
 | `placesorter/clustering.py` | `DistanceClusterer`, `TimeMatchPolicy`, `KeepSeparatePolicy`, `PhotoGrouper` | group by distance, place no-GPS photos |
-| `placesorter/sorting.py` | `SortBy`, `MediaKey`, `DateKey`, `OccasionKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `KeyGrouper` | group by photo/video, date, holiday, camera, type, orientation or size |
+| `placesorter/sorting.py` | `SortBy`, `MediaKey`, `DateKey`, `OccasionKey`, `CameraKey`, `FileTypeKey`, `OrientationKey`, `SizeKey`, `ColorKey`, `KeyGrouper` | group by photo/video, date, holiday, camera, type, orientation, size or color |
+| `placesorter/colors.py` | `dominant_color`, `photo_color` | a picture's main color |
 | `placesorter/occasions.py` | `Occasion`, `HolidayCalendar`, `load_settings` | public holidays per country, your own occasions, the remembered settings file |
 | `placesorter/organizer.py` | `FileOrganizer` | copy/move files, write CSV + GeoJSON |
 | `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the window and the command line |

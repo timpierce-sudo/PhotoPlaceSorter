@@ -20,12 +20,12 @@ import os
 import random
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from PIL import ExifTags, Image, ImageDraw, ImageFilter
+from PIL import ExifTags, Image, ImageDraw, ImageFilter, ImageOps
 
 from .exif_reader import HEIF_SUPPORTED
 from .video_reader import VIDEO_SUPPORTED
@@ -112,10 +112,10 @@ def _pier(rng, w, h):
 def _park(rng, w, h):
     im = Image.new("RGB", (w, h)); d = ImageDraw.Draw(im)
     _gradient(d, (0, 0, w, h), (126, 186, 236), (226, 240, 250))
-    d.ellipse([-w * 0.2, h * 0.52, w * 0.7, h * 1.3], fill=(98, 160, 84))
-    d.ellipse([w * 0.3, h * 0.58, w * 1.3, h * 1.4], fill=(76, 140, 70))
-    for _ in range(7):
-        x = rng.randint(0, w); y = rng.randint(int(h * 0.55), int(h * 0.75)); s = rng.randint(h // 14, h // 8)
+    d.ellipse([-w * 0.2, h * 0.34, w * 0.7, h * 1.3], fill=(98, 160, 84))
+    d.ellipse([w * 0.3, h * 0.40, w * 1.3, h * 1.4], fill=(76, 140, 70))
+    for _ in range(9):
+        x = rng.randint(0, w); y = rng.randint(int(h * 0.40), int(h * 0.75)); s = rng.randint(h // 12, h // 7)
         d.rectangle([x - 5, y, x + 5, y + s], fill=(96, 70, 48))
         d.ellipse([x - s * 0.7, y - s, x + s * 0.7, y + s * 0.3], fill=(52, rng.randint(110, 150), 60))
     return im
@@ -134,15 +134,16 @@ def _beach(rng, w, h):
     return im
 
 
-def _night(rng, w, h):
+def _sunset(rng, w, h):
+    """The skyline from the beach at sunset (in June, Chicago's sun sets around 8:30 pm)."""
     im = Image.new("RGB", (w, h)); d = ImageDraw.Draw(im)
-    _gradient(d, (0, 0, w, h), (16, 22, 52), (62, 58, 104))
-    for _ in range(60):
-        x, y = rng.randint(0, w), rng.randint(0, int(h * 0.4))
-        d.point((x, y), fill=(240, 240, 255))
-    d.ellipse([w * 0.80, h * 0.08, w * 0.88, h * 0.18], fill=(244, 240, 214))
-    _skyline(d, rng, w, h, int(h * 0.72), (24, 30, 52), lit=(255, 214, 120))
-    _gradient(d, (0, int(h * 0.72), w, h), (34, 40, 76), (12, 16, 36))
+    _gradient(d, (0, 0, w, int(h * 0.72)), (236, 120, 84), (252, 186, 96))
+    d.ellipse([w * 0.58, h * 0.46, w * 0.72, h * 0.64], fill=(255, 226, 150))
+    _skyline(d, rng, w, h, int(h * 0.72), (78, 46, 52), lit=(255, 214, 120))
+    _gradient(d, (0, int(h * 0.72), w, h), (226, 128, 76), (150, 78, 62))  # the lake reflecting it
+    for _ in range(30):
+        x, y = rng.randint(0, w), rng.randint(int(h * 0.74), h)
+        d.line([(x, y), (x + rng.randint(10, 40), y)], fill=(252, 190, 120), width=2)
     return im
 
 
@@ -174,7 +175,7 @@ def _receipt(rng, w, h):
 
 
 SCENES: dict = {"city": _city, "museum": _museum, "pier": _pier, "park": _park,
-                "beach": _beach, "night": _night, "map": _map_screenshot, "receipt": _receipt}
+                "beach": _beach, "sunset": _sunset, "map": _map_screenshot, "receipt": _receipt}
 
 
 # ---------------------------------------------------------------- the library
@@ -190,6 +191,7 @@ class DemoShot:
     place: Optional[Tuple[float, float]] = None  # None: no GPS
     size: Tuple[int, int] = (2016, 1512)        # as shown (portrait videos are stored sideways)
     fmt: str = "JPEG"                            # JPEG, HEIF, PNG, or MOV / MP4 for videos
+    mono: bool = False                           # shot in the camera's black-and-white mode
 
 
 MILLENNIUM_PARK = (41.88265, -87.62260)
@@ -212,7 +214,7 @@ def demo_shots() -> List[DemoShot]:
         DemoShot("IMG_4104.jpg", "park", t(sat, 9, 30), place=MILLENNIUM_PARK),
         DemoShot("_MG_0211.jpg", "city", t(sat, 9, 25), camera=CAMERA, size=(4800, 3200)),
         DemoShot("IMG_4105.MOV", "city", t(sat, 9, 27), place=MILLENNIUM_PARK, size=(1920, 1080), fmt="MOV"),
-        DemoShot("_MG_0214.jpg", "city", t(sat, 9, 38), camera=CAMERA, size=(4800, 3200)),
+        DemoShot("_MG_0214.jpg", "city", t(sat, 9, 38), camera=CAMERA, size=(4800, 3200), mono=True),
         # Art Institute next door (~350 m): one GPS fix, indoors no fix
         DemoShot("IMG_4110.jpg", "city", t(sat, 10, 28), place=ART_INSTITUTE),
         DemoShot("IMG_4111.jpg", "museum", t(sat, 10, 41)),
@@ -227,7 +229,7 @@ def demo_shots() -> List[DemoShot]:
         DemoShot("IMG_4124.MOV", "pier", t(sat, 13, 35), place=NAVY_PIER, size=(1080, 1920), fmt="MOV"),
         DemoShot("Screenshot 2026-06-13 at 13.32.png", "map", t(sat, 13, 32), camera=None,
                  size=(590, 1278), fmt="PNG"),
-        # Sunday: zoo, beach, skyline at night
+        # Sunday: zoo, beach, skyline at sunset
         DemoShot("IMG_4140.jpg", "park", t(sun, 10, 4), place=LINCOLN_PARK_ZOO),
         DemoShot("IMG_4141.jpg", "park", t(sun, 10, 19), place=LINCOLN_PARK_ZOO),
         DemoShot("IMG_4142.heic", "park", t(sun, 10, 37), place=LINCOLN_PARK_ZOO, fmt="HEIF"),
@@ -238,16 +240,16 @@ def demo_shots() -> List[DemoShot]:
         DemoShot("IMG_4153.heic", "beach", t(sun, 15, 47), place=MONTROSE_BEACH, fmt="HEIF"),
         DemoShot("_MG_0251.jpg", "beach", t(sun, 15, 20), camera=CAMERA, size=(4800, 3200)),
         DemoShot("MVI_0252.MP4", "beach", t(sun, 15, 24), camera=CAMERA, size=(1920, 1080), fmt="MP4"),
-        DemoShot("IMG_4160.jpg", "night", t(sun, 20, 41), place=NORTH_AVE_BEACH),
-        DemoShot("IMG_4161.jpg", "night", t(sun, 20, 44), place=NORTH_AVE_BEACH),
+        DemoShot("IMG_4160.jpg", "sunset", t(sun, 20, 41), place=NORTH_AVE_BEACH),
+        DemoShot("IMG_4161.jpg", "sunset", t(sun, 20, 44), place=NORTH_AVE_BEACH),
         DemoShot("Scan - parking receipt.png", "receipt", t(sun, 21, 5), camera=None,
                  size=(1000, 1400), fmt="PNG"),
     ]
     if not VIDEO_SUPPORTED:  # no video writer: leave the videos out
         shots = [s for s in shots if s.fmt not in VIDEO_FORMATS]
     if not HEIF_SUPPORTED:  # no HEIC writer: same photos as JPEG
-        shots = [DemoShot(s.name.replace(".heic", ".jpg"), s.scene, s.when, s.camera, s.place, s.size, "JPEG")
-                 if s.fmt == "HEIF" else s for s in shots]
+        shots = [replace(s, name=s.name.replace(".heic", ".jpg"), fmt="JPEG") if s.fmt == "HEIF" else s
+                 for s in shots]
     return shots
 
 
@@ -346,6 +348,8 @@ def make_demo_library(folder: Path, progress: Optional[Callable[[int, int], None
         w, h = shot.size
         base = SCENES[shot.scene](rng, 800 if w >= h else 600, 600 if w >= h else 800)
         img = base.resize((w, h), Image.BICUBIC).filter(ImageFilter.SMOOTH)
+        if shot.mono:
+            img = ImageOps.grayscale(img).convert("RGB")
         if shot.camera is None:
             img.save(path, shot.fmt)
         elif shot.fmt == "HEIF":

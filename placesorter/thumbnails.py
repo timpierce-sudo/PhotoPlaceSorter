@@ -18,16 +18,26 @@ from PIL import Image, ImageDraw, ImageOps
 from .exif_reader import HEIF_SUPPORTED
 from .video_reader import format_duration, is_video, video_duration, video_frame
 
-__all__ = ["HEIF_SUPPORTED", "ThumbnailCache", "ThumbnailLoader", "make_thumbnail"]
+__all__ = ["HEIF_SUPPORTED", "ThumbnailCache", "ThumbnailLoader", "load_small", "make_thumbnail"]
 
 Key = Tuple[str, int]
 
 
 def make_thumbnail(path: Path, max_size: int) -> Image.Image:
-    """The photo (or a frame of the video) shrunk to fit a ``max_size`` square, upright, as RGB."""
+    """The photo (or a frame of the video) shrunk to fit a ``max_size`` square, upright, as RGB.
+
+    Videos get a play button and their length drawn on top.
+    """
+    img = load_small(path, max_size)
     if is_video(path):
-        frame = video_frame(path, max_size).convert("RGB")
-        return add_play_badge(frame, format_duration(video_duration(path)))
+        return add_play_badge(img.convert("RGB"), format_duration(video_duration(path)))
+    return img
+
+
+def load_small(path: Path, max_size: int) -> Image.Image:
+    """The photo, or a frame of the video, fitted to a ``max_size`` square and upright. Nothing drawn on it."""
+    if is_video(path):
+        return video_frame(path, max_size).convert("RGB")
     with Image.open(path) as img:
         # Ask the decoder for no more than the box we fill. JPEG then decodes at a
         # reduced scale, and HEIC uses the small preview iPhones embed in the file

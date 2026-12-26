@@ -5,11 +5,14 @@ distance can be changed and re-previewed instantly without re-reading photos.
 """
 from __future__ import annotations
 
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, Union
 
+from .colors import photo_color
 from .clustering import DistanceClusterer, KeepSeparatePolicy, PhotoGrouper, TimeMatchPolicy
 from .exif_reader import PhotoScanner
 from .models import Photo, SortPlan
@@ -57,6 +60,40 @@ class PhotoSortSession:
                                              progress, cancelled))
         self.plan = None
         return self.photos
+
+    def needs_colors(self, settings: SortSettings) -> bool:
+        """True when a colour sort is chosen and some files' colours haven't been read yet."""
+        if SortBy.COLOR not in (settings.sort_by, settings.then_by):
+            return False
+        return any(p.color is None and not p.error for p in self.photos)
+
+    def ensure_colors(self, progress: Optional[Callable[[int, int], None]] = None,
+                      cancelled: Optional[Callable[[], bool]] = None) -> int:
+        """Read the main colour of every file that doesn't have one yet. Returns how many were read.
+
+        Slower than grouping (each picture is decoded, though at a small size),
+        so it runs only for colour sorts, a few files at a time, and only once
+        per file: later regrouping is instant. Files that can't be read get ""
+        so they aren't tried again; they go to "Unknown color".
+        """
+        todo = [p for p in self.photos if p.color is None and not p.error]
+        if not todo:
+            return 0
+        done = 0
+        with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as pool:
+            futures = {pool.submit(photo_color, p.path): p for p in todo}
+            try:
+                for future, photo in futures.items():
+                    if cancelled and cancelled():
+                        break
+                    photo.color = future.result() or ""
+                    done += 1
+                    if progress:
+                        progress(done, len(todo))
+            finally:
+                for future in futures:
+                    future.cancel()  # don't start the rest after a cancel
+        return done
 
     def build_plan(self, settings: SortSettings) -> SortPlan:
         """Group the scanned photos with ``settings``. Fast; touches no files.

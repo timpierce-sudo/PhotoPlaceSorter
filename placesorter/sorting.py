@@ -1,4 +1,4 @@
-"""Grouping photos by a metadata value: date, holiday, camera, file type, orientation or size.
+"""Grouping photos by a metadata value: date, holiday, camera, file type, orientation, size or colour.
 
 GPS place grouping lives in :mod:`clustering`; this module covers every other
 "Sort by" choice. Each choice is a :class:`SortKey` that turns a photo into a
@@ -12,6 +12,7 @@ from datetime import date, datetime, timedelta
 from enum import Enum
 from typing import Any, Dict, Optional, Sequence, Tuple
 
+from .colors import COLOR_NAMES
 from .models import Photo, PhotoGroup, Placement, SortPlan
 from .occasions import DEFAULT_COUNTRY, HolidayCalendar, Occasion
 
@@ -29,6 +30,7 @@ class SortBy(Enum):
     FILE_TYPE = "type"
     ORIENTATION = "orientation"
     SIZE = "size"
+    COLOR = "color"
 
     @property
     def label(self) -> str:
@@ -48,6 +50,7 @@ _SORT_LABELS = {
     SortBy.FILE_TYPE: "File type",
     SortBy.ORIENTATION: "Orientation",
     SortBy.SIZE: "Size (resolution)",
+    SortBy.COLOR: "Main color",
 }
 
 DATE_GRANULARITIES = ("day", "month", "year")
@@ -198,6 +201,22 @@ class SizeKey(SortKey):
         return None  # pragma: no cover - last bucket is unbounded
 
 
+class ColorKey(SortKey):
+    """One folder per main colour (Red ... Pink, Brown, Black & white), in rainbow order.
+
+    The colours are read separately and only when needed (see
+    ``PhotoSortSession.ensure_colors``), because it means decoding every picture.
+    """
+
+    unknown_label = "Unknown color"
+    chronological = True  # rainbow order
+
+    def key(self, photo: Photo) -> Optional[KeyResult]:
+        if not photo.color:
+            return None
+        return photo.color, COLOR_NAMES.index(photo.color), Placement.METADATA
+
+
 def make_key(sort_by: SortBy, date_granularity: str = "day", use_file_date: bool = True, *,
              country: str = DEFAULT_COUNTRY, occasions: Sequence[Occasion] = (),
              occasion_window_days: int = 0) -> SortKey:
@@ -207,7 +226,7 @@ def make_key(sort_by: SortBy, date_granularity: str = "day", use_file_date: bool
     if sort_by is SortBy.OCCASION:
         return OccasionKey(country, occasions, occasion_window_days, use_file_date)
     keys = {SortBy.MEDIA: MediaKey, SortBy.CAMERA: CameraKey, SortBy.FILE_TYPE: FileTypeKey,
-            SortBy.ORIENTATION: OrientationKey, SortBy.SIZE: SizeKey}
+            SortBy.ORIENTATION: OrientationKey, SortBy.SIZE: SizeKey, SortBy.COLOR: ColorKey}
     if sort_by not in keys:
         raise ValueError(f"no metadata key for {sort_by}")
     return keys[sort_by]()
