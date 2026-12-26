@@ -641,8 +641,20 @@ class PlaceSorterApp:
         root.minsize(980, 620)
         self._init_vars()
         self._build_style()
+        self._set_window_icon()
         self._build_ui()
         self._refresh_buttons()
+
+    def _set_window_icon(self) -> None:
+        """Our map-pin icon in the title bar and taskbar, instead of Tk's feather."""
+        if ImageTk is None:
+            return
+        try:
+            from .icon import draw_icon
+            self._icons = [ImageTk.PhotoImage(draw_icon(s), master=self.root) for s in (16, 32, 64, 256)]
+            self.root.iconphoto(True, *self._icons)
+        except Exception:  # an icon is never worth failing over
+            pass
 
     # ---------- state ----------
 
@@ -1417,11 +1429,85 @@ class PlaceSorterApp:
             detail or "no metadata")
 
 
+def self_test(app: PlaceSorterApp, report: Path) -> None:
+    """Check a built app end to end with nobody at the screen, then close it.
+
+    Used by the Windows build (``--self-test REPORT``): it proves the packaged
+    app can open its window, read and write videos, read HEIC, knows the
+    holidays, groups the demo and reads colours. The outcome goes to ``report``
+    and to ``app.self_test_ok``; message boxes are recorded instead of shown,
+    because nobody would be there to close them.
+    """
+    import tempfile
+    lines: List[str] = []
+    app.self_test_ok = False
+
+    def note(title, message, **_kw):
+        lines.append(f"message: {message}")
+
+    for name in ("showerror", "showwarning", "showinfo"):
+        setattr(messagebox, name, note)
+
+    def finish(ok: bool, message: str) -> None:
+        app.self_test_ok = ok
+        lines.append(("ok: " if ok else "FAILED: ") + message)
+        Path(report).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        app.root.after(0, app.root.destroy)
+
+    try:
+        from .exif_reader import HEIF_SUPPORTED
+        from .occasions import HolidayCalendar
+        from .video_reader import VIDEO_SUPPORTED
+        lines.append(f"Photo Place Sorter {__version__}, Tk {tk.TkVersion}, {sys.platform}")
+        lines.append(f"videos: {VIDEO_SUPPORTED}, HEIC: {HEIF_SUPPORTED}, holidays: {HOLIDAYS_SUPPORTED}")
+        if not (VIDEO_SUPPORTED and HEIF_SUPPORTED and HOLIDAYS_SUPPORTED):
+            raise RuntimeError("a library is missing from the app")
+        christmas = HolidayCalendar("US").name_on(date(2025, 12, 25))
+        if christmas != "Christmas Day":
+            raise RuntimeError(f"US holidays not found (got {christmas!r})")
+        app.load_demo(Path(tempfile.mkdtemp()) / demo.DEMO_FOLDER_NAME)
+    except Exception as exc:
+        finish(False, f"{type(exc).__name__}: {exc}")
+        return
+
+    def check(tries: int = 0) -> None:
+        if app.task.running or not app.session.plan:
+            if tries < 1800:  # up to 3 minutes
+                app.root.after(100, check, tries + 1)
+            else:
+                finish(False, "the demo took too long")
+            return
+        try:
+            photos = app.session.photos
+            places = len(app.session.plan.place_groups)
+            videos = sum(p.is_video for p in photos)
+            if places != 6 or videos != 3:
+                raise RuntimeError(f"expected 6 places and 3 videos, got {places} and {videos}")
+            app.session.ensure_colors()
+            colors = sorted({p.color for p in photos if p.color})
+            if "Orange" not in colors:
+                raise RuntimeError(f"colors look wrong: {colors}")
+            finish(True, f"{len(photos)} files, {places} places, {videos} videos, colors {', '.join(colors)}")
+        except Exception as exc:
+            finish(False, f"{type(exc).__name__}: {exc}")
+
+    app.root.after(300, check)
+
+
 def main(argv: Optional[List[str]] = None) -> None:
-    """Open the window.  --demo [FOLDER] starts with the made-up photo library."""
+    """Open the window.  --demo [FOLDER] starts with the made-up photo library.
+
+    --self-test REPORT runs :func:`self_test` and exits with 0 when it passed.
+    """
     argv = sys.argv[1:] if argv is None else argv
     root = tk.Tk()
     app = PlaceSorterApp(root)
+    if "--self-test" in argv:
+        i = argv.index("--self-test")
+        report = Path(argv[i + 1]) if i + 1 < len(argv) else Path("self-test.txt")
+        root.after(200, self_test, app, report)
+        root.mainloop()
+        sys.exit(0 if app.self_test_ok else 1)
     if "--demo" in argv:
         i = argv.index("--demo")
         folder = Path(argv[i + 1]).expanduser() if i + 1 < len(argv) and not argv[i + 1].startswith("-") else None

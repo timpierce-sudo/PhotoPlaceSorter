@@ -59,13 +59,18 @@ class Fonts:
         self.title = tkfont.Font(root=root, family=family, size=size + 8, weight="bold")
 
 
-def apply(root: tk.Tk) -> Fonts:
-    """Style the whole app. Call once, before building widgets."""
+def light_title_bar(window: tk.Misc) -> None:
+    """A light title bar (and native dialogs) even when macOS is in Dark Mode."""
     if sys.platform == "darwin":
-        try:  # light title bar and native dialogs even when macOS is in Dark Mode
-            root.tk.call("::tk::unsupported::MacWindowStyle", "appearance", root, "aqua")
+        try:
+            window.tk.call("::tk::unsupported::MacWindowStyle", "appearance", window, "aqua")
         except tk.TclError:
             pass
+
+
+def apply(root: tk.Tk) -> Fonts:
+    """Style the whole app. Call once, before building widgets."""
+    light_title_bar(root)
     root.configure(background=BG)
     fonts = Fonts(root)
     style = ttk.Style(root)

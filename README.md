@@ -186,13 +186,33 @@ choice.
 Mac: `./build_app.sh` makes `dist/Photo Place Sorter.app`. On first launch,
 right-click it and choose **Open**, because it isn't notarized by Apple.
 
-Windows (in PowerShell, from this folder):
+### Windows, without installing Python
+
+Download **PhotoPlaceSorter-Windows.zip** from the
+[latest release](https://github.com/timpierce-sudo/PhotoPlaceSorter/releases/latest),
+unzip it anywhere and double-click **Photo Place Sorter.exe** inside the
+folder. Keep the `_internal` folder next to it; the app needs it.
+
+> [!NOTE]
+> The app isn't code-signed, so on first launch Windows may say
+> **"Windows protected your PC"**. Click **More info**, then **Run anyway**.
+
+The zip is built by [a GitHub Actions workflow](.github/workflows/windows.yml)
+on GitHub's Windows machines for every version tag. It runs the tests, builds
+the app, and starts the built app with `--self-test`, which loads the demo,
+reads its videos, HEIC photos, holidays and colors, and fails the build if
+anything is missing.
+
+To build it yourself, in PowerShell from this folder:
 
 ```powershell
 py -m venv .venv
 .venv\Scripts\pip install -r requirements.txt pyinstaller pyinstaller-hooks-contrib
-.venv\Scripts\pyinstaller --noconfirm --windowed --name "Photo Place Sorter" --collect-all pillow_heif --collect-all av --collect-all holidays run.py
+.venv\Scripts\pyinstaller --noconfirm --windowed --name "Photo Place Sorter" --icon assets/icon.ico --collect-all pillow_heif --collect-all av --collect-all holidays run.py
 ```
+
+The app is in `dist\Photo Place Sorter`. PyInstaller can't build a Windows
+app on a Mac or Linux, which is why the workflow exists.
 
 ## Development
 
@@ -200,6 +220,7 @@ py -m venv .venv
 .venv/bin/pip install -r requirements-dev.txt
 .venv/bin/python -m pytest -q tests          # run the tests
 .venv/bin/python tools/capture_demo.py       # macOS: redo the screenshots and GIF above
+.venv/bin/python tools/make_icon.py          # redraw assets/icon.ico and icon.png
 ```
 
 `tools/capture_demo.py` drives the app through the demo and captures only
@@ -218,7 +239,8 @@ terminal or editor.
 | `placesorter/organizer.py` | `FileOrganizer` | copy/move files, write CSV + GeoJSON |
 | `placesorter/service.py` | `PhotoSortSession`, `SortSettings` | ties it together for the window and the command line |
 | `placesorter/thumbnails.py` | `ThumbnailLoader`, `ThumbnailCache`, `add_play_badge` | preview images (and video frames), made in the background |
-| `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel` | the window |
+| `placesorter/gui.py` | `PlaceSorterApp`, `PreviewPanel`, `self_test` | the window, and the built app's self-check |
+| `placesorter/icon.py` | `draw_icon`, `save_ico` | the app icon (a white pin on terracotta) |
 | `placesorter/theme.py` | `apply`, `card` | the warm, soft look: colours, fonts, rounded cards, buttons and fields, drawn checkboxes and slider |
 | `placesorter/demo.py` | `make_demo_library` | the made-up demo photos and videos |
 | `placesorter/cli.py` | `main` | the command line |

@@ -1043,3 +1043,38 @@ def test_cli_sort_by_color(tmp_path, capsys):
     assert main([str(src), str(tmp_path / "out"), "--dry-run", "--sort-by", "color"]) == 0
     out = capsys.readouterr().out.splitlines()
     assert out[0].startswith("Yellow") and out[1].startswith("Green")
+
+
+def test_icon_is_drawn_at_every_size(tmp_path):
+    from placesorter.icon import ICO_SIZES, draw_icon, save_ico
+    for size in (16, 256):
+        img = draw_icon(size)
+        assert img.size == (size, size) and img.mode == "RGBA"
+        assert img.getpixel((0, 0))[3] == 0  # the corners stay clear
+    path = tmp_path / "icon.ico"
+    save_ico(path)
+    with Image.open(path) as ico:
+        assert set(ICO_SIZES) <= {s[0] for s in ico.info["sizes"]}
+
+
+def test_self_test_checks_the_whole_app(tmp_path, monkeypatch):
+    """The Windows build runs this to prove the packaged app really works."""
+    tk = pytest.importorskip("tkinter")
+    for lib in ("av", "pillow_heif", "holidays"):
+        pytest.importorskip(lib)
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    from placesorter import gui
+    for name in ("showerror", "showwarning", "showinfo"):  # put them back afterwards
+        monkeypatch.setattr(gui.messagebox, name, getattr(gui.messagebox, name))
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    app = gui.PlaceSorterApp(root)
+    report = tmp_path / "report.txt"
+    root.after(0, gui.self_test, app, report)
+    root.mainloop()  # self_test closes the window when it is done
+    text = report.read_text(encoding="utf-8")
+    assert app.self_test_ok, text
+    assert "ok: " in text and "6 places, 3 videos" in text
